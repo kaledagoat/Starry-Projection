@@ -206,8 +206,11 @@ namespace sp {
             switch (cur.mode) {
                 case Mode::Cube:
                 case Mode::Robot: {
-                    bool leftGround = prev.onGround && !cur.onGround && prev.upside == cur.upside;
-                    if (leftGround && (pressRecent || input.holding) && std::fabs(dv) > 2.0) {
+                    // A jump is a sudden speed-up away from the ground. Which snapshot the "on ground" flag
+                    // clears in doesn't matter: the player only has to have been grounded a moment ago.
+                    bool groundedNear = prev.onGround || cur.onGround || (step - m_lastGroundedStep) <= 2;
+                    bool kicked = std::fabs(dv) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0;
+                    if (kicked && groundedNear && prev.upside == cur.upside && (pressRecent || input.holding)) {
                         m_impulse[key].add(cur.v);
                         noteImpulseMove(prev.upside);
                     }
@@ -233,6 +236,9 @@ namespace sp {
                     break;
             }
         }
+
+        if (prev.onGround) m_lastGroundedStep = std::max(m_lastGroundedStep, step - 1);
+        if (cur.onGround) m_lastGroundedStep = step;
 
         // ---- free flight: gravity, velocity scale, terminal velocity
         bool airborne = !prev.onGround && !cur.onGround;
@@ -336,7 +342,7 @@ namespace sp {
     bool Calibration::velocityInRange(Mode mode, bool mini, bool upside, double v) const {
         auto it = m_vRange.find(this->shapeKey(mode, mini, upside));
         if (it == m_vRange.end()) return false;
-        return v >= it->second.first - 0.75 && v <= it->second.second + 0.75;
+        return v >= it->second.first - 1.5 && v <= it->second.second + 1.5;
     }
 
     int Calibration::pressLatency() const {
@@ -486,6 +492,75 @@ namespace sp {
         return out + "  |  " + this->orbSummary();
     }
 
+    namespace {
+        std::string describeRobust(Robust const& r, double relTol, double absTol, size_t minAgree) {
+            if (r.xs.empty()) return "no samples";
+            auto est = r.estimate(minAgree, relTol, absTol);
+            return fmt::format(
+                "n={} agree={:.0f}% {}", r.size(), r.agreement(relTol, absTol) * 100.0,
+                est ? fmt::format("est={:.4g}", *est) : std::string("not trusted")
+            );
+        }
+
+        std::string describeShape(uint32_t key) {
+            return fmt::format(
+                "{}{}{}", (key & 16) ? "mini " : "", modeName(static_cast<Mode>(key & 15)), (key & 32) ? " upside-down" : ""
+            );
+        }
+    }
+
+    std::string Calibration::report() const {
+        std::string out = "Learning report\n";
+        for (int up = 0; up < 2; ++up) {
+            char const* names[3] = { "after", "before", "average" };
+            for (int h = 0; h < 3; ++h) {
+                if (m_yScale[up][h].xs.empty()) continue;
+                out += fmt::format(
+                    "  vertical scale ({}, {} gravity): {}\n", names[h], up ? "flipped" : "normal",
+                    describeRobust(m_yScale[up][h], kScaleTol, 1e-6, kScaleAgree)
+                );
+            }
+        }
+        auto ys = this->yScale(false);
+        out += fmt::format("  chosen tick order: {}\n", ys ? (ys->use == VelocityUse::After ? "after" : ys->use == VelocityUse::Before ? "before" : "average") : "none yet");
+        auto f = this->impulseMoveFraction();
+        out += fmt::format("  jump-tick movement: {} ({} raw samples)\n", f ? fmt::format("{:.2f}", *f) : std::string("not known"), m_impulseMoves.size());
+        for (auto const& [k, r] : m_impulse) {
+            out += fmt::format("  jump {}: {}\n", describeShape(k), describeRobust(r, kImpulseTol, kImpulseAbs, kImpulseAgree));
+        }
+        for (auto const& [k, r] : m_accel) {
+            out += fmt::format(
+                "  gravity {}{}{} x{:.2f}: {}\n", describeShape(k & 63), (k & 64) ? " holding" : "",
+                (k & 128) ? " rising" : " falling", (k >> 8) / 100.0, describeRobust(r, kAccelTol, 1e-9, kAccelAgree)
+            );
+        }
+        for (auto const& [k, r] : m_terminal) {
+            out += fmt::format("  terminal {}: {}\n", describeShape(k & 63), describeRobust(r, kTerminalTol, 0.01, kTerminalAgree));
+        }
+        for (auto const& [k, r] : m_vRange) {
+            out += fmt::format("  speed range {}: {:.2f} .. {:.2f}\n", describeShape(k), r.first, r.second);
+        }
+        for (int mini = 0; mini < 2; ++mini) {
+            if (!m_waveSlope[mini].xs.empty()) {
+                out += fmt::format("  wave slope{}: {}\n", mini ? " (mini)" : "", describeRobust(m_waveSlope[mini], kSlopeTol, 0.005, kSlopeAgree));
+            }
+        }
+        for (auto const& [k, r] : m_orbImpulse) {
+            auto fl = m_orbFlip.find(k);
+            out += fmt::format(
+                "  {} as {}: {}, flips {}/{}\n", orbName(static_cast<int>((k >> 8) & 0xff)), describeShape(k & 63),
+                describeRobust(r, kImpulseTol, kImpulseAbs, kImpulseAgree),
+                fl != m_orbFlip.end() ? fl->second.first : 0, fl != m_orbFlip.end() ? fl->second.first + fl->second.second : 0
+            );
+        }
+        out += fmt::format(
+            "  hold into orb: fired {} / not {}; after another orb: fired {} / not {}; tap buffer: hit<={} miss>={}\n",
+            m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1], m_tapMaxHit, m_tapMinMiss >= (1 << 20) ? -1 : m_tapMinMiss
+        );
+        out += fmt::format("  press latency: {} (from {} samples)\n", this->pressLatency(), m_latencies.size());
+        return out;
+    }
+
     std::string Calibration::readyList() const {
         std::string out;
         for (auto mode : { Mode::Cube, Mode::Ship, Mode::Ball, Mode::Ufo, Mode::Wave, Mode::Swing }) {
@@ -506,7 +581,8 @@ namespace sp {
     // loading if new kinds of measurement are added later.
 
     namespace {
-        constexpr char const* kFormat = "starryprojection-calibration 1";
+        // Version 2: v1.2.0 could miss jumps and orb firings, so its files are not trusted.
+        constexpr char const* kFormat = "starryprojection-calibration 2";
 
         void writeSamples(std::string& out, char const* tag, uint32_t key, Robust const& r) {
             if (r.xs.empty()) return;
@@ -760,7 +836,15 @@ namespace sp {
                 if (!impulseStep) {
                     bool rising = v > 0.0;
                     auto a = m_cal.accel(mode, mini, upside, holding, rising, gm);
-                    if (!a) return unsure(s, "gravity for this state not learned yet");
+                    if (!a) {
+                        res.outcome = SimOutcome::Unsure;
+                        res.steps = s - 1;
+                        res.reason = fmt::format(
+                            "gravity not learned yet for {}{}{} {}", mini ? "mini " : "", modeName(mode),
+                            holding ? " holding" : "", rising ? "rising" : "falling"
+                        );
+                        return res;
+                    }
                     double nv = v + *a * m_dt;
                     auto term = m_cal.terminal(mode, mini, upside, holding, rising, gm);
                     if (term && ((*a < 0.0 && nv < *term) || (*a > 0.0 && nv > *term))) {

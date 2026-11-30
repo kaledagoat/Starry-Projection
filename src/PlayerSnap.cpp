@@ -53,8 +53,9 @@ namespace sp {
         s.disturbed = p->m_touchedRing || p->m_touchedCustomRing || p->m_touchedGravityPortal ||
             p->m_touchedPad || p->m_isDashing || p->m_isOnSlope || p->m_wasOnSlope ||
             p->m_affectedByForces || p->m_isAccelerating || p->m_wasTeleported || p->m_usedRingThisStep;
-        s.unpredictable = p->m_isDashing || p->m_isOnSlope || p->m_wasOnSlope || p->m_affectedByForces ||
-            p->m_isAccelerating || p->m_wasTeleported;
+        s.unpredictableWhy = (p->m_isDashing ? 1 : 0) | (p->m_isOnSlope ? 2 : 0) | (p->m_wasOnSlope ? 4 : 0) |
+            (p->m_affectedByForces ? 8 : 0) | (p->m_isAccelerating ? 16 : 0) | (p->m_wasTeleported ? 32 : 0);
+        s.unpredictable = s.unpredictableWhy != 0;
         s.usedRing = p->m_usedRingThisStep;
         s.touchedPadOrPortal = p->m_touchedPad || p->m_touchedGravityPortal || p->m_touchedCustomRing;
         s.valid = true;

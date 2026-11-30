@@ -66,13 +66,14 @@ namespace sp {
         World::get().clear();
         m_queue.clear();
         m_heldCount = 0;
+        m_heldApplied = 0;
+        m_stepRecords = {};
         m_step = 0;
         m_last = PlayerSnap();
         m_sectionValid = false;
         m_attempt = 0;
         m_fixesThisAttempt = 0;
         m_expectEffectStep = -1;
-        m_stepInput = StepInput();
     }
 
     void Assist::onLevelReady(PlayLayer* layer) {
@@ -105,7 +106,6 @@ namespace sp {
         m_last = PlayerSnap();
         m_sectionValid = false;
         m_expectEffectStep = -1;
-        m_stepInput = StepInput();
         if (m_fixesThisAttempt > 0) {
             logInfo("Attempt {} used {} fix{}", m_attempt, m_fixesThisAttempt, m_fixesThisAttempt == 1 ? "" : "es");
         }
@@ -151,6 +151,8 @@ namespace sp {
         World::get().clear();
         m_queue.clear();
         m_heldCount = 0;
+        m_heldApplied = 0;
+        m_stepRecords = {};
         m_last = PlayerSnap();
         m_sectionValid = false;
     }
@@ -232,7 +234,14 @@ namespace sp {
         if (!isModelled(snap.mode)) { why = fmt::format("{} is not modelled", modeName(snap.mode)); return false; }
         if (!World::get().ready()) { why = "level not indexed yet"; return false; }
         if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
-        if (snap.unpredictable) { why = "dashing / on a slope / pushed by a force"; return false; }
+        if (snap.unpredictable) {
+            why.clear();
+            char const* names[6] = { "dashing", "on a slope", "just left a slope", "pushed by a force", "accelerating flag", "teleported" };
+            for (int i = 0; i < 6; ++i) {
+                if (snap.unpredictableWhy & (1 << i)) why += (why.empty() ? "" : " + ") + std::string(names[i]);
+            }
+            return false;
+        }
         return true;
     }
 
@@ -441,7 +450,7 @@ namespace sp {
             // Pass straight through; just remember what the game will see.
             if (down) {
                 ++m_heldCount;
-                m_stepInput.pressed = true;
+                this->recordInput(naturalStep, true);
                 this->notePressReached(naturalStep);
                 if (snap.mode == Mode::Cube && snap.onGround) {
                     m_expectEffectStep = naturalStep;
@@ -450,7 +459,7 @@ namespace sp {
             }
             else {
                 m_heldCount = std::max(0, m_heldCount - 1);
-                m_stepInput.released = true;
+                this->recordInput(naturalStep, false);
                 this->noteReleaseReached(naturalStep);
             }
             return false;
@@ -475,7 +484,7 @@ namespace sp {
 
         if (p.down) {
             ++m_heldCount;
-            m_stepInput.pressed = true;
+            this->recordInput(m_step, true);
             this->notePressReached(m_step);
             auto snap = snapPlayer(layer->m_player1);
             if (snap.mode == Mode::Cube && snap.onGround) {
@@ -485,9 +494,15 @@ namespace sp {
         }
         else {
             m_heldCount = std::max(0, m_heldCount - 1);
-            m_stepInput.released = true;
+            this->recordInput(m_step, false);
             this->noteReleaseReached(m_step);
         }
+    }
+
+    void Assist::recordInput(int step, bool down) {
+        auto& r = m_stepRecords[static_cast<size_t>(step) & 15];
+        (down ? r.pressed : r.released) = true;
+        r.delta += down ? 1 : -1;
     }
 
     void Assist::beforeStep(GJBaseGameLayer* layer, float dt) {
@@ -499,6 +514,13 @@ namespace sp {
             m_dt = medianD(m_dts, dt);
         }
 
+        // Snapshots are taken here, at the start of the game's tick: the same point a prediction starts from
+        // (between frames is also "just before the next tick"). So what the ghost learns lines up exactly
+        // with how it predicts.
+        auto cur = snapPlayer(layer->m_player1);
+        this->observeInterval(m_last, cur, m_step - 1, dt);
+        m_last = cur;
+
         while (!m_queue.empty() && m_queue.front().dueStep <= m_step) {
             auto p = m_queue.front();
             m_queue.pop_front();
@@ -506,14 +528,26 @@ namespace sp {
         }
     }
 
-    void Assist::afterStep(GJBaseGameLayer* layer, float dt) {
+    void Assist::afterStep(GJBaseGameLayer* layer, float) {
         if (!this->layerIsLive(layer)) return;
         World::get().tick();
-        auto cur = snapPlayer(layer->m_player1);
-        m_stepInput.holding = m_heldCount > 0;
+    }
 
-        if (m_last.valid && cur.valid && !cur.dead && !m_last.dead) {
-            double dx = cur.x - m_last.x;
+    // What happened during tick `step`, from the snapshot before it (prev) to the one after it (cur).
+    void Assist::observeInterval(PlayerSnap const& prev, PlayerSnap const& cur, int step, float dt) {
+        auto& record = m_stepRecords[static_cast<size_t>(step) & 15];
+        StepRecord rec = record;
+        record = StepRecord();
+        m_heldApplied = std::max(0, m_heldApplied + rec.delta);
+
+        StepInput input;
+        input.pressed = rec.pressed;
+        input.released = rec.released;
+        input.holding = m_heldApplied > 0;
+
+        if (prev.valid && cur.valid && !cur.dead && !prev.dead) {
+            ++m_observedSteps;
+            double dx = cur.x - prev.x;
             if (std::fabs(dx) > 1e-4) {
                 ++m_moveSteps;
                 if (dt > 0.f && !cur.disturbed) m_xSpeed = dx / dt;
@@ -526,13 +560,15 @@ namespace sp {
                 logWarn("The player sat still on {}% of ticks (only reported once)", m_idleSteps * 100 / (m_moveSteps + m_idleSteps));
             }
 
-            // Did a cube press show up as a jump yet?
+            // Did a cube press show up as a jump yet? (A jump is a sudden speed-up, whichever tick the
+            // ground flag clears on.)
             if (m_expectEffectStep >= 0) {
-                int late = m_step - m_expectEffectStep;
+                int late = step - m_expectEffectStep;
+                bool kicked = std::fabs(cur.v - prev.v) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0;
                 if (late > 3) {
                     m_expectEffectStep = -1;
                 }
-                else if (late >= 0 && m_last.onGround && !cur.onGround && std::fabs(cur.v - m_last.v) > 2.0) {
+                else if (late >= 0 && kicked) {
                     if (m_expectInjected) {
                         m_injectLatencies.push_back(late);
                         if (m_injectLatencies.size() > 9) m_injectLatencies.erase(m_injectLatencies.begin());
@@ -544,23 +580,20 @@ namespace sp {
                 }
             }
 
-            Calibration::get().observe(m_last, cur, m_dt > 0.0 ? m_dt : dt, m_stepInput, m_step);
-            this->observeOrbs(m_last, cur);
+            Calibration::get().observe(prev, cur, m_dt > 0.0 ? m_dt : dt, input, step);
+            this->observeOrbs(prev, cur, step, input.holding);
         }
 
         if (cur.valid && !cur.dead && !cur.disturbed) {
             this->learnBounds(cur);
         }
-        m_last = cur;
-        m_stepInput = StepInput();
-        m_stepInput.holding = m_heldCount > 0;
     }
 
     // ------------------------------------------------------------------ orbs
 
     // Watches the real player around orbs: what each orb does to the velocity, and whether holding /
     // tapping into an orb fires it. Everything learned here is what the ghost later relies on.
-    void Assist::observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur) {
+    void Assist::observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur, int step, bool holding) {
         float x0 = static_cast<float>(std::min(prev.x, cur.x)) - cur.halfW - 4.f;
         float x1 = static_cast<float>(std::max(prev.x, cur.x)) + cur.halfW + 4.f;
         World::get().query(x0, x1, m_scratch);
@@ -576,16 +609,24 @@ namespace sp {
             if (!overlaps(cur, obj.rect) && !overlaps(prev, obj.rect)) continue;
             touching.push_back(&obj);
             touchingIds.insert(obj.uid);
-            m_orbEnteredAt.try_emplace(obj.uid, m_step);
+            m_orbEnteredAt.try_emplace(obj.uid, step);
         }
         std::erase_if(m_orbEnteredAt, [&](auto const& kv) { return !touchingIds.contains(kv.first); });
 
         auto& cal = Calibration::get();
-        bool const holding = m_heldCount > 0;
-        bool const freshPress = m_step - m_lastPressReached <= 1 + cal.pressLatency();
+        bool const freshPress = step - m_lastPressReached <= 1 + cal.pressLatency();
         bool const released = m_lastReleaseReached > m_lastPressReached;
 
-        if (cur.usedRing) {
+        // The game's "orb fired" flag may not line up with this snapshot, so a sudden velocity change or a
+        // gravity flip while touching an unused orb counts as a firing too (landings excluded).
+        bool touchingUnused = false;
+        for (auto obj : touching) touchingUnused = touchingUnused || !m_usedOrbs.contains(obj->uid);
+        double const dv = cur.v - prev.v;
+        bool const landed = cur.onGround && std::fabs(cur.v) < 1.0;
+        bool const kicked = (std::fabs(dv) > 2.0 && !landed) || prev.upside != cur.upside;
+        bool const fired = cur.usedRing || (touchingUnused && kicked && !cur.touchedPadOrPortal);
+
+        if (fired) {
             LiveObject const* fired = nullptr;
             int candidates = 0;
             for (auto obj : touching) {
@@ -624,7 +665,7 @@ namespace sp {
         for (auto obj : touching) {
             if (m_usedOrbs.contains(obj->uid)) continue;
             int entered = m_orbEnteredAt[obj->uid];
-            if (m_step - entered < 2) continue;
+            if (step - entered < 2) continue;
             bool deep = cur.x > obj->rect.minX && cur.x < obj->rect.maxX && cur.y > obj->rect.minY && cur.y < obj->rect.maxY;
             if (!deep) continue;
 
@@ -644,6 +685,17 @@ namespace sp {
     std::string Assist::statusLine() const {
         if (!m_last.valid) return "Not in a level";
         return Calibration::get().describe(m_last.mode, m_last.mini, m_last.upside);
+    }
+
+    std::string Assist::diagnostics() const {
+        auto const& cal = Calibration::get();
+        return fmt::format(
+            "Ticks\n  observed {} (moving {}, still {}), tick length {:.6f}, x speed {:.2f}/unit\n"
+            "  press latency {} / injected {} ({} samples), current mode {}\n",
+            m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
+            median(m_injectLatencies, 0), m_injectLatencies.size(),
+            m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level")
+        );
     }
 
     std::string Assist::statsLine() const {

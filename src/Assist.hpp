@@ -2,6 +2,7 @@
 
 #include "Physics.hpp"
 
+#include <array>
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
@@ -37,6 +38,8 @@ namespace sp {
         // ---- status for the panel
         std::string statusLine() const;
         std::string statsLine() const;
+        // Tick / speed / latency figures for Copy Log.
+        std::string diagnostics() const;
         int pendingCount() const { return static_cast<int>(m_queue.size()); }
 
     private:
@@ -63,7 +66,9 @@ namespace sp {
         void noteHold(Mode mode, int ticks);
         void resetSection(PlayerSnap const& snap);
         void learnBounds(PlayerSnap const& snap);
-        void observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur);
+        void observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur, int step, bool holding);
+        void observeInterval(PlayerSnap const& prev, PlayerSnap const& cur, int step, float dt);
+        void recordInput(int step, bool down);
         void notePressReached(int step);
         void noteReleaseReached(int step);
         void resetOrbState();
@@ -78,11 +83,20 @@ namespace sp {
         int m_moveSteps = 0;
         bool m_tickPatternWarned = false;
 
+        // Which inputs the game applied on which tick (indexed by tick % 16), and the hold state as the game sees it.
+        struct StepRecord {
+            bool pressed = false;
+            bool released = false;
+            int delta = 0;
+        };
+        std::array<StepRecord, 16> m_stepRecords {};
+        int m_heldApplied = 0;
+        int m_observedSteps = 0;
+
         // input bookkeeping
         std::deque<Pending> m_queue;
         bool m_injecting = false;
         int m_heldCount = 0;  // presses the game has seen minus releases
-        StepInput m_stepInput;
         int m_pressArrivalStep = -1;
         Mode m_pressMode = Mode::Cube;
         std::vector<int> m_holds[static_cast<int>(Mode::Count)];

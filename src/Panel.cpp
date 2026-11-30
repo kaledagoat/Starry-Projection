@@ -301,7 +301,8 @@ namespace sp {
     }
 
     void Panel::onCopy() {
-        if (utils::clipboard::write(Log::dump())) {
+        auto text = Log::dump() + "\n" + Assist::get().diagnostics() + Calibration::get().report();
+        if (utils::clipboard::write(text)) {
             this->showStatus(fmt::format("Copied {} log lines", Log::entries().size()));
         }
         else {

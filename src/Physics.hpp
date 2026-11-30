@@ -43,6 +43,7 @@ namespace sp {
         bool locked = false;
         bool disturbed = false;     // touched a ring, pad, portal, dash, slope or force this step
         bool unpredictable = false; // dashing, on a slope, pushed by a force or teleported: no prediction
+        uint8_t unpredictableWhy = 0; // bit 0 dash, 1 slope, 2 left slope, 3 force, 4 accelerating, 5 teleported
         bool usedRing = false;      // the game fired an orb this step
         bool touchedPadOrPortal = false;
         bool valid = false;
@@ -131,6 +132,8 @@ namespace sp {
         OrbRule holdEntryRule(bool afterRing) const;
         OrbRule tapEntryRule(int gap) const;
         std::string orbSummary() const;
+        // Multi-line description of every measurement (samples, agreement, estimate), for Copy Log.
+        std::string report() const;
 
         bool ready(Mode mode, bool mini, bool upside) const;
         std::string describe(Mode mode, bool mini, bool upside) const;
@@ -170,6 +173,7 @@ namespace sp {
         std::vector<int> m_latencies;
         int m_lastInputStep = -100;
         int m_lastPressStep = -100;
+        int m_lastGroundedStep = -100;
         std::unordered_map<uint32_t, bool> m_announced;
 
         uint32_t orbKey(int orbType, Mode mode, bool mini, bool upside) const;

@@ -1,3 +1,11 @@
+# v1.3.0
+- Fixed: jumps were never learned in the real game (the speed changes one snapshot before the game clears its "on ground" flag). Jumps are now detected by the sudden speed change near the ground
+- Snapshots are taken at the start of each game tick, the same point a prediction starts from, so what the ghost learns lines up exactly with how it predicts
+- Orb firings are also detected by the speed jump / gravity flip, not only the game's flag
+- Saved physics from v1.2.0 is discarded once (it could contain a wrong orb rule)
+- Copy Log now adds a learning report: every measurement with its sample count, agreement and value
+- "Not predicting" reasons name the exact flag (e.g. "on a slope", "pushed by a force"); "gravity not learned" names the exact state
+
 # v1.2.0
 - Learns physics in about two jumps instead of dozens: it keeps a window of recent measurements and lets the majority outvote odd readings
 - Works out the game's order of "move" and "gravity" inside a tick from what it sees, including on the tick a jump starts

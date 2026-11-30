@@ -257,7 +257,7 @@ int main() {
     // A fresh calibration, a player jumping on flat ground. `before` switches the truth model to the other
     // order inside a tick (position moves with the velocity from *before* gravity is applied), which is
     // what the snapshot sees if it's taken mid-tick.
-    auto learnFresh = [&](Calibration& fresh, bool before, int maxJumps, int junk) {
+    auto learnFresh = [&](Calibration& fresh, bool before, int maxJumps, int junk, bool lagGround = false) {
         Truth tt; int stepN = 0;
         PlayerSnap pv = snap(tt);
         int jumps = 0;
@@ -273,6 +273,9 @@ int main() {
                 tt.y += C * (before && !jumped ? vOld : tt.v) * DT;
                 if (tt.y - HALF <= FLOOR) { tt.y = FLOOR + HALF; tt.v = 0; tt.ground = true; } else tt.ground = false;
                 auto cur = snap(tt);
+                // What v1.2.0 met in the real game: the speed changes one snapshot before the
+                // "on ground" flag clears.
+                if (lagGround && jumped) cur.onGround = true;
                 // Junk: a few ticks where something unseen shoved the player (bad velocity readings).
                 if (junk > 0 && k == 40) { cur.v += 7.5; --junk; }
                 fresh.observe(pv, cur, DT, in, stepN);
@@ -287,6 +290,12 @@ int main() {
         int jumps = learnFresh(fresh, false, 40, 0);
         std::printf("\nFresh calibration ready after %d jumps\n", jumps);
         expect(fresh.ready(Mode::Cube, false, false) && jumps <= 3, "cube physics learned within 3 jumps");
+    }
+    {
+        Calibration fresh;
+        int jumps = learnFresh(fresh, false, 40, 0, true);
+        std::printf("Ground flag clearing a tick late: ready after %d jumps\n", jumps);
+        expect(fresh.ready(Mode::Cube, false, false) && jumps <= 3, "jumps are learned even when the ground flag clears a tick late");
     }
     {
         Calibration fresh;
