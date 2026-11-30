@@ -1,0 +1,154 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "starryprojection-dev.starryprojection",
+	"name": "StarryProjection",
+	"version": "v1.0.0",
+	"developer": "StarryProjection Dev",
+	"description": "Fixes early clicks by delaying an input a few ticks, but only when a hidden ghost of the player proves the later timing survives.",
+	"tags": ["gameplay", "utility", "cheat"],
+	"settings": {
+		"controls-title": {
+			"type": "title",
+			"name": "Controls"
+		},
+		"cycle-stage-key": {
+			"type": "keybind",
+			"name": "Cycle prediction stage",
+			"description": "Steps through Off, Light, Balanced, Strong and Max.",
+			"default": "F6"
+		},
+		"panel-key": {
+			"type": "keybind",
+			"name": "Open control panel",
+			"description": "Opens or closes the StarryProjection panel.",
+			"default": "F9"
+		},
+		"show-sp-button": {
+			"type": "bool",
+			"name": "Show SP button",
+			"description": "Shows a draggable <cy>SP</c> button that opens the panel. Drag it anywhere; it remembers where you left it.",
+			"default": {
+				"win": false,
+				"mac": false,
+				"android": true,
+				"ios": true
+			}
+		},
+		"pause-on-open": {
+			"type": "bool",
+			"name": "Pause when the panel opens",
+			"default": true
+		},
+		"resume-on-close": {
+			"type": "bool",
+			"name": "Resume when the panel closes",
+			"description": "Only resumes if the panel was the thing that paused the game.",
+			"default": true
+		},
+		"stage-toast": {
+			"type": "bool",
+			"name": "Show a toast when the stage changes",
+			"default": true
+		},
+		"look-title": {
+			"type": "title",
+			"name": "Panel look"
+		},
+		"panel-bg-color": {
+			"type": "rgba",
+			"name": "Background",
+			"default": [16, 19, 30, 240]
+		},
+		"panel-accent-color": {
+			"type": "rgb",
+			"name": "Accent",
+			"default": "#4fd2ff"
+		},
+		"panel-text-color": {
+			"type": "rgb",
+			"name": "Text",
+			"default": "#e8edf7"
+		},
+		"panel-log-color": {
+			"type": "rgba",
+			"name": "Log box",
+			"default": [0, 0, 0, 150]
+		},
+		"panel-scale": {
+			"type": "float",
+			"name": "Panel scale",
+			"default": 1.0,
+			"min": 0.6,
+			"max": 1.5,
+			"control": {
+				"slider": true,
+				"slider-step": 0.05,
+				"arrows": true,
+				"arrow-step": 0.05,
+				"input": true
+			}
+		},
+		"log-lines": {
+			"type": "int",
+			"name": "Log lines shown",
+			"default": 9,
+			"min": 5,
+			"max": 14,
+			"control": {
+				"slider": true,
+				"slider-step": 1,
+				"arrows": true,
+				"input": false
+			}
+		},
+		"sp-button-scale": {
+			"type": "float",
+			"name": "SP button scale",
+			"default": 1.0,
+			"min": 0.5,
+			"max": 2.0,
+			"control": {
+				"slider": true,
+				"slider-step": 0.05,
+				"arrows": true,
+				"arrow-step": 0.1,
+				"input": true
+			}
+		},
+		"sp-button-opacity": {
+			"type": "int",
+			"name": "SP button opacity",
+			"default": 210,
+			"min": 40,
+			"max": 255,
+			"control": {
+				"slider": true,
+				"slider-step": 5,
+				"arrows": false,
+				"input": true
+			}
+		},
+		"log-title": {
+			"type": "title",
+			"name": "Logging"
+		},
+		"verbose-log": {
+			"type": "bool",
+			"name": "Verbose log",
+			"description": "Also log presses that were passed through and why.",
+			"default": false
+		},
+		"log-to-file": {
+			"type": "bool",
+			"name": "Write log file",
+			"description": "Writes <cy>starryprojection.log</c> to the mod's save folder. The desktop terminal on macOS reads this file.",
+			"default": true
+		}
+	}
+}

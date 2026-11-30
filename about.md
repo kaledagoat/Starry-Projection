@@ -1,0 +1,32 @@
+# StarryProjection
+
+Fixes **early clicks**. When you press (or, in ship and wave, release) a moment too soon, StarryProjection can hold that input back for a few physics ticks, but **only** when a hidden ghost of your player proves that the later timing survives and the original timing doesn't.
+
+## How it works
+
+- A ghost copy of the player is stepped forward against a frozen copy of the nearby level. It never touches the real game.
+- The ghost learns the game's physics by **watching you play**. For the first few jumps in each gamemode it only watches; after that it starts helping.
+- For each press it compares "now" against every later tick up to the stage's limit. It only delays an input if the original timing dies, the later one survives, **and one tick later than that also survives**.
+- Inputs are only ever delayed. They are never moved earlier, invented, or dropped.
+
+## Controls
+
+- <cy>F6</c>: cycle the prediction stage
+- <cy>F9</c>: open the control panel (pauses the level)
+- **SP button** (mobile): tap to open the panel, drag to move it
+
+Both keys can be rebound in the mod settings.
+
+## Stages
+
+| Stage | Max delay | Lookahead |
+|---|---|---|
+| Off | 0 | n/a |
+| Light | 2 ticks (8 ms) | 110 ticks |
+| Balanced | 4 ticks (17 ms) | 140 ticks |
+| Strong | 6 ticks (25 ms) | 170 ticks |
+| Max | 10 ticks (42 ms) | 200 ticks |
+
+## Not covered
+
+Robot, spider, platformer, dual mode, player 2 and rotated gameplay are passed through untouched. The ghost also stops trusting itself at portals, orbs, pads, speed changers and slopes, so it won't step in when one of those comes first.

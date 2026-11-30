@@ -1,0 +1,512 @@
+#include "Assist.hpp"
+#include "Log.hpp"
+#include "Stages.hpp"
+#include "World.hpp"
+
+#include <Geode/binding/GJBaseGameLayer.hpp>
+#include <Geode/binding/GameObject.hpp>
+#include <Geode/binding/PlayLayer.hpp>
+#include <Geode/binding/PlayerObject.hpp>
+#include <Geode/utils/casts.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace geode::prelude;
+
+namespace sp {
+    namespace {
+        constexpr int kJumpButton = 1;
+        constexpr size_t kMaxQueue = 16;
+        constexpr float kNormalFloor = 90.f;
+        constexpr float kMinClearance = 2.f;
+
+        int median(std::vector<int> values, int fallback) {
+            if (values.empty()) return fallback;
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 2];
+        }
+
+        double medianD(std::vector<double> values, double fallback) {
+            if (values.empty()) return fallback;
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 2];
+        }
+    }
+
+    Assist& Assist::get() {
+        static Assist assist;
+        return assist;
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    void Assist::onLevelInit() {
+        World::get().clear();
+        m_queue.clear();
+        m_heldCount = 0;
+        m_step = 0;
+        m_last = PlayerSnap();
+        m_sectionValid = false;
+        m_attempt = 0;
+        m_fixesThisAttempt = 0;
+        m_expectEffectStep = -1;
+        m_stepInput = StepInput();
+    }
+
+    void Assist::onLevelReady(PlayLayer* layer) {
+        World::get().build(layer);
+        m_attempt = 1;
+        logInfo("Level started, stage {} ({})", currentStage(), kStages[currentStage()].name);
+    }
+
+    void Assist::onReset(PlayLayer* layer) {
+        // Presses the game never saw are dropped, along with their releases. Releases for presses the
+        // game did see are kept and sent on the next tick so no button is left stuck down.
+        std::deque<Pending> keep;
+        int undeliveredPresses = 0;
+        for (auto& p : m_queue) {
+            if (p.down) {
+                ++undeliveredPresses;
+                continue;
+            }
+            if (undeliveredPresses > 0) {
+                --undeliveredPresses;
+                continue;
+            }
+            p.dueStep = m_step + 1;
+            keep.push_back(p);
+        }
+        m_queue = std::move(keep);
+
+        m_last = PlayerSnap();
+        m_sectionValid = false;
+        m_expectEffectStep = -1;
+        m_stepInput = StepInput();
+        if (m_fixesThisAttempt > 0) {
+            logInfo("Attempt {} used {} fix{}", m_attempt, m_fixesThisAttempt, m_fixesThisAttempt == 1 ? "" : "es");
+        }
+        ++m_attempt;
+        m_fixesThisAttempt = 0;
+        m_lastFixStep = -1000;
+        m_lastDeclineStep = -1000;
+        (void)layer;
+    }
+
+    void Assist::onDeath(PlayLayer* layer, PlayerObject* player, GameObject* object) {
+        if (!layer || player != layer->m_player1) return;
+        if (object && object == layer->m_anticheatSpike) return;
+        auto snap = snapPlayer(player);
+        std::string what = "something";
+        if (object) {
+            switch (object->m_objectType) {
+                case GameObjectType::Hazard:
+                case GameObjectType::AnimatedHazard: what = "a hazard"; break;
+                case GameObjectType::Solid:
+                case GameObjectType::Breakable: what = "a block"; break;
+                default: what = fmt::format("object {}", object->m_objectID); break;
+            }
+        }
+        int sinceFix = m_step - m_lastFixStep;
+        if (sinceFix >= 0 && sinceFix < 90) {
+            logWarn(
+                "Died to {} as {} at x={:.0f}, {} ticks after a fix ({})",
+                what, modeName(snap.mode), snap.x, sinceFix, m_lastFix
+            );
+        }
+        else if (int sinceDecline = m_step - m_lastDeclineStep; sinceDecline >= 0 && sinceDecline < 240) {
+            logInfo("Died to {} as {} at x={:.0f}; {}", what, modeName(snap.mode), snap.x, m_lastDecline);
+        }
+        else {
+            logInfo("Died to {} as {} at x={:.0f}", what, modeName(snap.mode), snap.x);
+        }
+    }
+
+    void Assist::onLevelExit() {
+        if (m_fixesTotal > 0) {
+            logInfo("Left level. Fixes this session: {}", m_fixesTotal);
+        }
+        World::get().clear();
+        m_queue.clear();
+        m_heldCount = 0;
+        m_last = PlayerSnap();
+        m_sectionValid = false;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    bool Assist::layerIsLive(GJBaseGameLayer* layer) const {
+        auto play = typeinfo_cast<PlayLayer*>(layer);
+        return play && play == PlayLayer::get();
+    }
+
+    int Assist::holdEstimate(Mode mode) const {
+        int fallback = isSteered(mode) ? 18 : 6;
+        return std::clamp(median(m_holds[static_cast<int>(mode)], fallback), 1, 60);
+    }
+
+    void Assist::noteHold(Mode mode, int ticks) {
+        auto& list = m_holds[static_cast<int>(mode)];
+        list.push_back(ticks);
+        if (list.size() > 15) list.erase(list.begin());
+    }
+
+    void Assist::resetSection(PlayerSnap const& snap) {
+        m_sectionMode = snap.mode;
+        m_sectionMini = snap.mini;
+        m_sectionValid = true;
+        m_floor.reset();
+        m_ceiling.reset();
+        if (!isTwoWay(snap.mode) && snap.mode != Mode::Ball) {
+            m_floor = kNormalFloor;
+        }
+        m_exploredLo = static_cast<float>(snap.y) - snap.halfH;
+        m_exploredHi = static_cast<float>(snap.y) + snap.halfH;
+    }
+
+    void Assist::learnBounds(PlayerSnap const& snap) {
+        if (!m_sectionValid || snap.mode != m_sectionMode || snap.mini != m_sectionMini) {
+            this->resetSection(snap);
+        }
+        float bottom = static_cast<float>(snap.y) - snap.halfH;
+        float top = static_cast<float>(snap.y) + snap.halfH;
+        m_exploredLo = std::min(m_exploredLo, bottom);
+        m_exploredHi = std::max(m_exploredHi, top);
+
+        if (!snap.onGround) return;
+
+        // Resting against something: if it isn't a block, it's the floor or ceiling.
+        World::get().query(static_cast<float>(snap.x) - snap.halfW, static_cast<float>(snap.x) + snap.halfW, m_scratch);
+        bool blockBelow = false, blockAbove = false;
+        for (auto const& obj : m_scratch) {
+            if (obj.kind != ObjKind::Solid) continue;
+            if (std::fabs(obj.rect.maxY - bottom) < 2.f) blockBelow = true;
+            if (std::fabs(obj.rect.minY - top) < 2.f) blockAbove = true;
+        }
+        bool twoWay = isTwoWay(snap.mode);
+        if ((!snap.upside || twoWay) && !blockBelow && bottom <= m_exploredLo + 0.5f) {
+            m_floor = bottom;
+        }
+        if ((snap.upside || twoWay) && !blockAbove && top >= m_exploredHi - 0.5f) {
+            m_ceiling = top;
+        }
+    }
+
+    Bounds Assist::currentBounds() const {
+        Bounds b;
+        b.floor = m_floor;
+        b.ceiling = m_ceiling;
+        b.exploredLo = m_exploredLo;
+        b.exploredHi = m_exploredHi;
+        return b;
+    }
+
+    bool Assist::canPredict(GJBaseGameLayer* layer, PlayerSnap const& snap, std::string& why) const {
+        if (!snap.valid || snap.dead) { why = "player not active"; return false; }
+        if (layer->m_gameState.m_isDualMode) { why = "dual mode"; return false; }
+        if (snap.platformer || layer->m_isPlatformer) { why = "platformer"; return false; }
+        if (snap.sideways) { why = "rotated gameplay"; return false; }
+        if (snap.locked) { why = "controls locked"; return false; }
+        if (!isModelled(snap.mode)) { why = fmt::format("{} is not modelled", modeName(snap.mode)); return false; }
+        if (!World::get().ready()) { why = "level not indexed yet"; return false; }
+        if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
+        if (m_tickPatternWarned) { why = "unexpected tick pattern"; return false; }
+        if (snap.disturbed) { why = "touching a ring / pad / slope"; return false; }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ decision
+
+    Assist::Choice Assist::decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down) {
+        Choice choice;
+        auto const& stage = kStages[currentStage()];
+        int const maxDelay = stage.maxDelay;
+        int const horizon = isSteered(snap.mode) ? stage.flyingHorizon : stage.horizon;
+        int const latency = Calibration::get().pressLatency();
+        int const hold = this->holdEstimate(snap.mode);
+
+        // Pull the slice of level the ghost could reach in the lookahead window.
+        double reach = std::fabs(m_xSpeed * m_dt) * (horizon + maxDelay + hold + 4) + 60.0;
+        float x0 = static_cast<float>(snap.x - (m_xSpeed < 0 ? reach : 60.0));
+        float x1 = static_cast<float>(snap.x + (m_xSpeed < 0 ? 60.0 : reach));
+        World::get().query(x0, x1, m_scratch);
+
+        Ghost ghost(snap, m_scratch, this->currentBounds(), Calibration::get(), m_dt, m_xSpeed);
+        bool const holding0 = m_heldCount > 0;
+
+        auto planFor = [&](int delay) {
+            InputPlan plan;
+            plan.holding0 = down ? holding0 : true;
+            if (down) {
+                plan.pressAt = 1 + latency + delay;
+                plan.releaseAt = plan.pressAt + hold;
+                if (!isSteered(snap.mode)) plan.settleTicks = 12;
+            }
+            else {
+                plan.releaseAt = 1 + latency + delay;
+            }
+            return plan;
+        };
+
+        auto now = ghost.run(planFor(0), horizon);
+        if (now.outcome != SimOutcome::Died) {
+            if (now.outcome == SimOutcome::Unsure && now.steps < horizon) {
+                choice.note = fmt::format("ghost unsure after {}t: {}", now.steps, now.reason);
+            }
+            else {
+                choice.note = "ghost survives as pressed";
+            }
+            return choice;
+        }
+
+        // A press that never made the player jump can't be blamed for a death further on; the player
+        // will press again before then. Only step in if the death comes right after it.
+        if (down && !isSteered(snap.mode) && !now.launched && now.deathStep > 1 + latency + hold + 24) {
+            choice.note = fmt::format("press had no effect; \"{}\" in {}t is for a later input", now.reason, now.deathStep);
+            return choice;
+        }
+
+        // The input as-is leads to a death. Try the same input a little later.
+        std::vector<SimResult> later(maxDelay + 2);
+        for (int d = 1; d <= maxDelay + 1; ++d) {
+            later[d] = ghost.run(planFor(d), horizon + d);
+        }
+        int const need = std::max(now.deathStep + 6, 12);
+        auto ok = [&](int d) {
+            auto const& r = later[d];
+            if (r.outcome == SimOutcome::Survived) return true;
+            return r.outcome == SimOutcome::Unsure && r.steps >= need;
+        };
+
+        int best = 0;
+        float bestScore = -1e9f;
+        for (int d = 1; d <= maxDelay; ++d) {
+            // Robust: the next tick must also be safe, so being a tick late can't flip the outcome.
+            if (!ok(d) || !ok(d + 1)) continue;
+            float clear = std::min(later[d].clearance, later[d + 1].clearance);
+            // The ghost is a model; don't trust a timing that only scrapes past.
+            if (clear < kMinClearance) continue;
+            float score = std::min(clear, 30.f) - 1.f * d;
+            if (score > bestScore + 1e-3f) {
+                bestScore = score;
+                best = d;
+            }
+        }
+
+        if (best == 0) {
+            ++m_declined;
+            m_lastDeclineStep = m_step;
+            m_lastDecline = fmt::format("ghost saw \"{}\" coming but no later timing within {}t was safe", now.reason, maxDelay);
+            choice.note = fmt::format(
+                "ghost sees \"{}\" in {}t, but no later {} within {}t is safe",
+                now.reason, now.deathStep, down ? "press" : "release", maxDelay
+            );
+            logDebug("{} at x={:.0f}: {}", down ? "Press" : "Release", snap.x, choice.note);
+            return choice;
+        }
+
+        choice.delay = best;
+        choice.note = fmt::format(
+            "{} {}t later: avoids \"{}\" ({}t ahead), clearance {:.1f}",
+            down ? "press" : "release", best, now.reason, now.deathStep,
+            std::min(later[best].clearance, later[best + 1].clearance)
+        );
+        (void)layer;
+        return choice;
+    }
+
+    // ------------------------------------------------------------------ input path
+
+    bool Assist::intercept(GJBaseGameLayer* layer, bool down, int button, bool player1) {
+        if (!this->layerIsLive(layer)) return false;
+
+        bool const ours = button == kJumpButton && player1;
+        int const naturalStep = m_step + 1;
+
+        // Keep ordering: if anything for this button is still queued, this input queues behind it.
+        if (ours && !m_queue.empty()) {
+            if (m_queue.size() >= kMaxQueue) {
+                logWarn("Input queue overflow, flushing");
+                auto queued = std::move(m_queue);
+                m_queue.clear();
+                for (auto const& p : queued) this->deliver(layer, p);
+                return false;
+            }
+            auto const& last = m_queue.back();
+            int shift = last.dueStep - last.naturalStep;
+            int due = std::max(naturalStep + shift, last.dueStep + 1);
+            m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
+            if (down) {
+                m_pressArrivalStep = naturalStep;
+                m_pressMode = m_last.mode;
+            }
+            else if (m_pressArrivalStep >= 0) {
+                this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
+                m_pressArrivalStep = -1;
+            }
+            return true;
+        }
+
+        if (!ours) return false;
+
+        auto snap = snapPlayer(layer->m_player1);
+        if (down) {
+            m_pressArrivalStep = naturalStep;
+            m_pressMode = snap.mode;
+        }
+        else if (m_pressArrivalStep >= 0) {
+            this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
+            m_pressArrivalStep = -1;
+        }
+
+        int const stage = currentStage();
+        std::string why;
+        bool const predictable = stage > 0 && this->canPredict(layer, snap, why) && (down || releaseMatters(snap.mode));
+
+        int delay = 0;
+        if (predictable) {
+            auto choice = this->decide(layer, snap, down);
+            delay = choice.delay;
+            if (delay > 0) {
+                ++m_fixesThisAttempt;
+                ++m_fixesTotal;
+                m_lastFixStep = m_step;
+                m_lastFix = choice.note;
+                logAssist("{} @x={:.0f}: {}", modeName(snap.mode), snap.x, choice.note);
+            }
+            else if (!choice.note.empty()) {
+                logDebug("{} {} @x={:.0f}: {}", modeName(snap.mode), down ? "press" : "release", snap.x, choice.note);
+            }
+        }
+        else if (stage > 0 && !why.empty() && down) {
+            logDebug("Press passed through: {}", why);
+        }
+
+        if (delay <= 0) {
+            // Pass straight through; just remember what the game will see.
+            if (down) {
+                ++m_heldCount;
+                m_stepInput.pressed = true;
+                if (snap.mode == Mode::Cube && snap.onGround) {
+                    m_expectEffectStep = naturalStep;
+                    m_expectInjected = false;
+                }
+            }
+            else {
+                m_heldCount = std::max(0, m_heldCount - 1);
+                m_stepInput.released = true;
+            }
+            return false;
+        }
+
+        // Hold it back. Injection lands `injectLatency` ticks after the injecting tick; natural input
+        // lands `pressLatency` ticks after the next tick. Line the two up.
+        int const natLatency = Calibration::get().pressLatency();
+        int const injLatency = std::clamp(median(m_injectLatencies, natLatency), 0, 3);
+        int const due = std::max(naturalStep + delay + natLatency - injLatency, naturalStep);
+        m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
+        return true;
+    }
+
+    void Assist::deliver(GJBaseGameLayer* layer, Pending const& p) {
+        double saved = layer->m_timestamp;
+        layer->m_timestamp = p.timestamp;
+        m_injecting = true;
+        layer->handleButton(p.down, p.button, p.player1);
+        m_injecting = false;
+        layer->m_timestamp = saved;
+
+        if (p.down) {
+            ++m_heldCount;
+            m_stepInput.pressed = true;
+            auto snap = snapPlayer(layer->m_player1);
+            if (snap.mode == Mode::Cube && snap.onGround) {
+                m_expectEffectStep = m_step;
+                m_expectInjected = true;
+            }
+        }
+        else {
+            m_heldCount = std::max(0, m_heldCount - 1);
+            m_stepInput.released = true;
+        }
+    }
+
+    void Assist::beforeStep(GJBaseGameLayer* layer, float dt) {
+        if (!this->layerIsLive(layer)) return;
+        ++m_step;
+        if (dt > 0.f) {
+            m_dts.push_back(dt);
+            if (m_dts.size() > 16) m_dts.erase(m_dts.begin());
+            m_dt = medianD(m_dts, dt);
+        }
+
+        while (!m_queue.empty() && m_queue.front().dueStep <= m_step) {
+            auto p = m_queue.front();
+            m_queue.pop_front();
+            this->deliver(layer, p);
+        }
+    }
+
+    void Assist::afterStep(GJBaseGameLayer* layer, float dt) {
+        if (!this->layerIsLive(layer)) return;
+        World::get().tick();
+        auto cur = snapPlayer(layer->m_player1);
+        m_stepInput.holding = m_heldCount > 0;
+
+        if (m_last.valid && cur.valid && !cur.dead && !m_last.dead) {
+            double dx = cur.x - m_last.x;
+            if (std::fabs(dx) > 1e-4) {
+                ++m_moveSteps;
+                if (dt > 0.f && !cur.disturbed) m_xSpeed = dx / dt;
+            }
+            else if (!cur.platformer) {
+                ++m_idleSteps;
+            }
+            if (!m_tickPatternWarned && m_moveSteps + m_idleSteps > 600 && m_idleSteps * 10 > m_moveSteps + m_idleSteps) {
+                m_tickPatternWarned = true;
+                logWarn("The player sat still on {}% of ticks; assist paused for this session", m_idleSteps * 100 / (m_moveSteps + m_idleSteps));
+            }
+
+            // Did a cube press show up as a jump yet?
+            if (m_expectEffectStep >= 0) {
+                int late = m_step - m_expectEffectStep;
+                if (late > 3) {
+                    m_expectEffectStep = -1;
+                }
+                else if (late >= 0 && m_last.onGround && !cur.onGround && std::fabs(cur.v - m_last.v) > 2.0) {
+                    if (m_expectInjected) {
+                        m_injectLatencies.push_back(late);
+                        if (m_injectLatencies.size() > 9) m_injectLatencies.erase(m_injectLatencies.begin());
+                    }
+                    else {
+                        Calibration::get().notePressEffect(late);
+                    }
+                    m_expectEffectStep = -1;
+                }
+            }
+
+            Calibration::get().observe(m_last, cur, m_dt > 0.0 ? m_dt : dt, m_stepInput, m_step);
+        }
+
+        if (cur.valid && !cur.dead && !cur.disturbed) {
+            this->learnBounds(cur);
+        }
+        m_last = cur;
+        m_stepInput = StepInput();
+        m_stepInput.holding = m_heldCount > 0;
+    }
+
+    // ------------------------------------------------------------------ status
+
+    std::string Assist::statusLine() const {
+        if (!m_last.valid) return "Not in a level";
+        return Calibration::get().describe(m_last.mode, m_last.mini, m_last.upside);
+    }
+
+    std::string Assist::statsLine() const {
+        return fmt::format(
+            "Fixes: {} this attempt, {} total   Declined: {}   Queued: {}",
+            m_fixesThisAttempt, m_fixesTotal, m_declined, m_queue.size()
+        );
+    }
+}

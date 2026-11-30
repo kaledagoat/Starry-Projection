@@ -1,0 +1,148 @@
+// Build & run (no game needed):
+//   clang++ -std=c++23 -DFMT_HEADER_ONLY -Isrc -I<fmt>/include tests/ghost_test.cpp src/Physics.cpp -o ghost_test && ./ghost_test
+// Host-side test for StarryProjection's ghost: trains Calibration on a synthetic GD-like cube, then checks
+// that the ghost (1) flags an early jump into a spike, (2) picks a later timing that truly survives,
+// (3) leaves a well-timed jump alone, (4) refuses to guess for unlearned modes.
+#include "Physics.hpp"
+#include "Log.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace sp {
+    void Log::add(LogLevel, std::string text) { std::printf("  [log] %s\n", text.c_str()); }
+}
+using namespace sp;
+
+constexpr double DT = 1.0 / 240.0, VX = 311.58, G = 0.958199 * 60.0, JUMP = 11.180032, C = 60.0;
+constexpr double FLOOR = 90.0, HALF = 15.0;
+
+struct Truth { double x = 0, y = FLOOR + HALF, v = 0; bool ground = true; };
+
+void step(Truth& t, bool holding) {
+    if (holding && t.ground) { t.v = JUMP; t.ground = false; }
+    else { t.v = std::max(t.v - G * DT, -15.0); }
+    t.x += VX * DT;
+    t.y += C * t.v * DT;
+    if (t.y - HALF <= FLOOR) { t.y = FLOOR + HALF; t.v = 0; t.ground = true; }
+    else t.ground = false;
+}
+
+PlayerSnap snap(Truth const& t) {
+    PlayerSnap s; s.x = t.x; s.y = t.y; s.v = t.v; s.onGround = t.ground; s.valid = true; return s;
+}
+
+int failures = 0;
+void expect(bool ok, char const* what) { std::printf("%s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) ++failures; }
+
+int main() {
+    auto& cal = Calibration::get();
+    Truth t; int stepNo = 0;
+    PlayerSnap prev = snap(t);
+    for (int j = 0; j < 6; ++j) {
+        for (int k = 0; k < 120; ++k) {
+            ++stepNo;
+            StepInput in; in.pressed = (k == 0); in.holding = (k < 5);
+            step(t, in.holding);
+            auto cur = snap(t);
+            cal.observe(prev, cur, DT, in, stepNo);
+            prev = cur;
+        }
+    }
+    t.y = 600; t.v = 0; t.ground = false; prev = snap(t);
+    for (int k = 0; k < 200; ++k) { ++stepNo; StepInput in; step(t, false); auto cur = snap(t); cal.observe(prev, cur, DT, in, stepNo); prev = cur; }
+
+    auto fall = cal.accel(Mode::Cube, false, false, false, false, 1.f);
+    auto j = cal.impulse(Mode::Cube, false, false);
+    auto c = cal.yScale(false);
+    std::printf("learned: gravity=%.3f (true %.3f) jump=%.4f (true %.4f) C=%.3f\n",
+        fall ? *fall : 0.0, -G, j ? *j : 0.0, JUMP, c ? *c : 0.0);
+    expect(fall && std::abs(*fall + G) < 0.01 * G, "gravity learned within 1%");
+    expect(j && std::abs(*j - JUMP) < 0.01, "jump impulse learned");
+    expect(c && std::abs(*c - C) < 0.5, "vertical scale learned");
+
+    // A floor spike at x 194..206, 12 units tall.
+    std::vector<LiveObject> objs(1);
+    objs[0].rect = { 194.f, 90.f, 206.f, 102.f };
+    objs[0].centerX = 200.f; objs[0].centerY = 96.f;
+    objs[0].kind = ObjKind::Hazard;
+    Bounds bounds; bounds.floor = 90.f; bounds.exploredLo = 90.f; bounds.exploredHi = 400.f;
+
+    auto runAt = [&](double startX, int delay, int horizon) {
+        PlayerSnap s; s.x = startX; s.y = FLOOR + HALF; s.v = 0; s.onGround = true; s.valid = true;
+        Ghost ghost(s, objs, bounds, cal, DT, VX);
+        InputPlan plan; plan.pressAt = 1 + delay; plan.releaseAt = plan.pressAt + 5; plan.settleTicks = 12;
+        return ghost.run(plan, horizon + delay);
+    };
+    auto outcome = [](SimResult const& r) {
+        return r.outcome == SimOutcome::Survived ? "survives" : r.outcome == SimOutcome::Died ? "DIES" : "unsure";
+    };
+    // Ground truth with the true model over a long window.
+    auto truthAt = [&](double startX, int delay) {
+        Truth tt; tt.x = startX;
+        for (int s = 1; s <= 200; ++s) {
+            bool hold = s >= 1 + delay && s < 1 + delay + 5;
+            step(tt, hold);
+            double l = tt.x - HALF, r = tt.x + HALF, b = tt.y - HALF, tp = tt.y + HALF;
+            if (l < 206 && r > 194 && b < 102 && tp > 90) return false;
+        }
+        return true;
+    };
+
+    std::printf("\nEarly press at x=92, delays 0..12 (lookahead 140t):\n");
+    int agree = 0, total = 0;
+    for (int d = 0; d <= 12; ++d) {
+        auto r = runAt(92.0, d, 140);
+        bool truthAlive = truthAt(92.0, d);
+        bool ghostAlive = r.outcome == SimOutcome::Survived;
+        ++total; if (ghostAlive == truthAlive) ++agree;
+        std::printf("  delay %2d: ghost %-8s (tick %3d, landed %3d, clearance %5.1f, %s)  truth %s\n",
+            d, outcome(r), r.outcome == SimOutcome::Died ? r.deathStep : r.steps, r.landedAt, r.clearance,
+            r.reason.empty() ? "-" : r.reason.c_str(), truthAlive ? "survives" : "DIES");
+    }
+    expect(agree == total, "ghost matches ground truth for every delay");
+    auto early = runAt(92.0, 0, 140);
+    expect(early.outcome == SimOutcome::Died && early.launched && early.deathStep > 80, "early press flagged; death is at its landing");
+
+    std::printf("\nSlightly early press at x=104, Balanced (up to 4t, d and d+1 safe, >= 2 units clear):\n");
+    int chosen = 0; float bestScore = -1e9f;
+    for (int d = 1; d <= 4; ++d) {
+        auto a = runAt(104.0, d, 140), b = runAt(104.0, d + 1, 140);
+        bool ok = a.outcome == SimOutcome::Survived && b.outcome == SimOutcome::Survived;
+        float clear = std::min(a.clearance, b.clearance);
+        ok = ok && clear >= 2.f; // mirrors kMinClearance in Assist.cpp
+        float score = std::min(clear, 30.f) - 1.f * d;
+        std::printf("  delay %d: %s/%s clearance %.1f %s\n", d, outcome(a), outcome(b), clear, ok ? "<- candidate" : "");
+        if (ok && score > bestScore + 1e-3f) { bestScore = score; chosen = d; }
+    }
+    auto now104 = runAt(104.0, 0, 140);
+    std::printf("  now: %s, chosen delay %d, truth at chosen: %s, at chosen+1: %s\n", outcome(now104), chosen,
+        chosen && truthAt(104.0, chosen) ? "survives" : "DIES", chosen && truthAt(104.0, chosen + 1) ? "survives" : "DIES");
+    expect(now104.outcome == SimOutcome::Died && chosen > 0 && truthAt(104.0, chosen) && truthAt(104.0, chosen + 1),
+        "picks a delay that truly survives, and one tick later does too");
+
+    auto good = runAt(112.0, 0, 140);
+    std::printf("\nWell-timed press at x=112: ghost %s, truth %s\n", outcome(good), truthAt(112.0, 0) ? "survives" : "DIES");
+    expect(good.outcome == SimOutcome::Survived, "well-timed press is left alone");
+
+    // Mid-air tap released before landing: no jump happens, so it must not be "launched".
+    {
+        PlayerSnap s; s.x = 0; s.y = 160; s.v = -2; s.onGround = false; s.valid = true;
+        Ghost ghost(s, objs, bounds, cal, DT, VX);
+        InputPlan plan; plan.pressAt = 1; plan.releaseAt = 4; plan.settleTicks = 12;
+        auto r = ghost.run(plan, 200);
+        std::printf("\nMid-air tap: %s at tick %d, launched=%d\n", outcome(r), r.deathStep, r.launched);
+        expect(!r.launched, "a tap that causes no jump is not treated as launching one");
+    }
+
+    PlayerSnap ship; ship.x = 0; ship.y = 200; ship.mode = Mode::Ship; ship.valid = true;
+    Ghost g2(ship, objs, bounds, cal, DT, VX);
+    InputPlan p2; p2.pressAt = 1; p2.releaseAt = 10;
+    auto r2 = g2.run(p2, 30);
+    std::printf("\nUnlearned ship: %s (%s)\n", outcome(r2), r2.reason.c_str());
+    expect(r2.outcome == SimOutcome::Unsure, "unlearned mode reports unsure instead of guessing");
+
+    std::printf("\n%s (%d failures)\n", failures ? "TESTS FAILED" : "ALL TESTS PASSED", failures);
+    return failures ? 1 : 0;
+}

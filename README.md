@@ -1,0 +1,63 @@
+# StarryProjection
+
+A Geode mod for Geometry Dash 2.2 (built against **Geode SDK v6.1.0 / GD 2.2091**) that fixes early clicks: it holds back a press or release by a few physics ticks, but only when a hidden ghost of the player shows that the later timing survives and the original one doesn't. The real level state is never written to.
+
+## Features
+
+- **Ghost prediction.** On each player-1 jump press (and on releases in ship and wave), the ghost replays the next ticks for "now" and for every delay up to the stage limit. It delays only if *now* dies, the delay survives, the delay plus one tick also survives (so a one-tick timing error can't flip the outcome), and the ghost clears every hazard by at least 2 units.
+- **Self-calibrating physics.** The ghost does not hard-code GD's physics. It measures gravity, jump impulse, vertical scale, terminal velocity, wave slope and horizontal speed from the real player, separately for each gamemode, size, gravity direction and gravity modifier. Until a mode has been observed, the ghost reports "unsure" and inputs pass straight through.
+- **Prediction stages (F6):** Off, Light, Balanced, Strong, Max. The stage is saved between sessions.
+- **Control panel (F9 / SP button):** pauses the level and resumes it when closed. Shows the current stage with arrows to change it, calibration status, fix counters, and a live, color-coded log. Buttons: Copy Log, Clear, Terminal (desktop only), Settings.
+- **Terminal (desktop):** on Windows, opens a console window that streams the log. Its close button is removed, because closing a console window would also close GD; use the panel button instead. On macOS, it opens Terminal.app tailing `starryprojection.log`.
+- **Mobile SP button:** a draggable floating button above every screen. Tap opens the panel, drag moves it, and its position is saved as a fraction of the screen.
+- **Customizable look:** background, accent, text and log-box colors, panel scale, log line count, and SP button scale and opacity.
+
+## Source layout
+
+| File | What it does |
+|---|---|
+| `src/Hooks.cpp` | `GJBaseGameLayer::handleButton` / `processCommands` and `PlayLayer` lifecycle hooks |
+| `src/Assist.cpp` | Decision engine, the per-tick input queue, latency measurement, floor/ceiling learning |
+| `src/Physics.cpp` | `Calibration` (learns physics) and `Ghost` (the simulator). No game headers: unit-testable |
+| `src/PlayerSnap.cpp` | Read-only snapshot of the real `PlayerObject` |
+| `src/World.cpp` | Read-only, X-sorted index of blocks, hazards, slopes and portals/orbs/pads |
+| `src/Panel.cpp`, `src/FloatingButton.cpp` | UI |
+| `src/Log.cpp`, `src/Terminal.cpp` | Live log, log file, desktop terminal |
+
+## Building
+
+### GitHub Actions (all platforms)
+
+Push the repo to GitHub. `.github/workflows/multi-platform.yml` uses `geode-sdk/build-geode-mod` to build Windows, macOS, iOS, Android32 and Android64. Download the **Build Output** artifact and put the `.geode` file in your Geode `mods` folder.
+
+### Locally
+
+1. Install the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli), then run `geode sdk install` and `geode sdk install-binaries`.
+2. Build with `geode build` (current desktop platform) or `geode build -p android64` (and so on).
+
+Building needs Clang 19+ (or MSVC on Windows) and CMake 3.21+.
+
+## Tuning notes
+
+Constants you may want to adjust after playing:
+
+- `kInnerHitbox` (`Physics.hpp`, 0.3): fraction of the player hitbox that must stay out of blocks.
+- Landing tolerance in `Ghost::run` (`|dy| + 2` units): how far into a block top still counts as landing.
+- `kMinClearance` (`Assist.cpp`, 2 units) and the 1-unit-per-tick delay penalty: how cautious fixes are.
+- Stage table in `Stages.hpp`.
+
+Turn on **Verbose log** in settings to see every pass-through decision and why.
+
+## Limitations
+
+- Player 1's jump button only. Player 2, dual mode, platformer, rotated gameplay, robot and spider are passed through.
+- The ghost stops at portals, orbs, pads, speed changers, slopes, and blocks or spikes rotated off a right angle. A fix is only made if the death comes before those.
+- Objects moved by triggers are read at their current position. Their future motion inside the lookahead is not predicted.
+- Floors and ceilings are learned when the player touches them. Flying and ball sections stay "unsure" near an edge until it has been touched once.
+
+## Status
+
+- **Compile-checked** against Geode v6.1.0 headers and the GD 2.2091 bindings for ARM64 (Android-style target), all source files.
+- **Unit-tested:** `tests/ghost_test.cpp` trains the calibration on synthetic GD-like cube physics, then checks the ghost against brute-force ground truth for an early jump into a spike, delays 0 to 12. All pass. The build command is at the top of the file; it needs no game or SDK, just a C++23 compiler and fmt headers.
+- **Not yet run inside Geometry Dash.** The Windows console and macOS Terminal code paths were not compiled locally; CI compiles them.
+- Geode's Index does not accept mods that are mostly AI-written. Build and use this locally.

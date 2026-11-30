@@ -1,0 +1,158 @@
+#pragma once
+
+#include "World.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+class PlayerObject;
+
+namespace sp {
+    enum class Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing, Count };
+
+    char const* modeName(Mode mode);
+    // Ship, UFO, wave and swing can rest on (and slide along) both floors and ceilings.
+    bool isTwoWay(Mode mode);
+    // Modes where the player steers continuously, so long lookaheads stop meaning much.
+    bool isSteered(Mode mode);
+    // Modes the ghost knows how to fly. Robot (variable jump) and spider (teleport) are passed through.
+    bool isModelled(Mode mode);
+    // Modes where a release changes the path (so a release can be worth delaying).
+    bool releaseMatters(Mode mode);
+
+    // Everything the ghost needs to know about the real player at one instant. Read-only copy.
+    struct PlayerSnap {
+        double x = 0.0;
+        double y = 0.0;
+        double v = 0.0; // the game's own y velocity value, in its own sign convention
+        Mode mode = Mode::Cube;
+        bool mini = false;
+        bool upside = false;
+        bool onGround = false;
+        float gravityMod = 1.f;
+        float halfW = 15.f;
+        float halfH = 15.f;
+        float offX = 0.f; // hitbox centre relative to the physics position
+        float offY = 0.f;
+        bool platformer = false;
+        bool dead = false;
+        bool sideways = false;
+        bool locked = false;
+        bool disturbed = false; // touched a ring, pad, portal, dash, slope or force this step
+        bool valid = false;
+    };
+
+    PlayerSnap snapPlayer(PlayerObject* player);
+
+    // Running mean / variance (Welford).
+    struct Stat {
+        int n = 0;
+        double mean = 0.0;
+        double m2 = 0.0;
+
+        void add(double x);
+        double sd() const;
+        bool trusted(int minSamples, double relTol, double absTol) const;
+    };
+
+    // What the player did during one physics step, as seen by the game.
+    struct StepInput {
+        bool pressed = false;
+        bool released = false;
+        bool holding = false;
+    };
+
+    // Learns the game's physics by watching the real player. The ghost only uses what has been
+    // observed here; anything it has not seen yet makes the ghost report "unsure" instead of guessing.
+    class Calibration {
+    public:
+        static Calibration& get();
+
+        void reset();
+        void observe(PlayerSnap const& prev, PlayerSnap const& cur, double dt, StepInput const& input, int step);
+
+        std::optional<double> accel(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
+        std::optional<double> terminal(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
+        std::optional<double> impulse(Mode mode, bool mini, bool upside) const;
+        std::optional<double> yScale(bool upside) const;
+        std::optional<double> waveSlope(bool mini) const;
+        bool velocityInRange(Mode mode, bool mini, bool upside, double v) const;
+
+        // Steps between "the game received a press" and "the jump shows up in the player". Learned from cube jumps.
+        int pressLatency() const;
+        void notePressEffect(int latency);
+
+        bool ready(Mode mode, bool mini, bool upside) const;
+        std::string describe(Mode mode, bool mini, bool upside) const;
+        std::string summary() const;
+
+    private:
+        uint32_t accelKey(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
+        uint32_t shapeKey(Mode mode, bool mini, bool upside) const;
+
+        std::unordered_map<uint32_t, Stat> m_accel;
+        std::unordered_map<uint32_t, Stat> m_terminal;
+        std::unordered_map<uint32_t, Stat> m_impulse;
+        std::unordered_map<uint32_t, std::pair<double, double>> m_vRange;
+        Stat m_yScale[2];
+        Stat m_waveSlope[2];
+        std::vector<int> m_latencies;
+        int m_lastInputStep = -100;
+        int m_lastPressStep = -100;
+        std::unordered_map<uint32_t, bool> m_announced;
+    };
+
+    struct Bounds {
+        std::optional<float> floor;   // world Y of the floor surface
+        std::optional<float> ceiling; // world Y of the ceiling surface
+        float exploredLo = -1e9f;     // lowest / highest the real player has been in this section
+        float exploredHi = 1e9f;
+    };
+
+    struct InputPlan {
+        bool holding0 = false; // holding before step 1
+        int pressAt = 0;       // ghost step a press lands on (0 = none)
+        int releaseAt = 0;     // ghost step a release lands on (0 = none)
+        // > 0: stop (survived) this many ticks after the jump the press caused has landed. The press is
+        // judged on its own arc; whatever comes after that is the player's next input's business.
+        int settleTicks = 0;
+    };
+
+    enum class SimOutcome : uint8_t { Survived, Died, Unsure };
+
+    struct SimResult {
+        SimOutcome outcome = SimOutcome::Unsure;
+        int steps = 0;        // steps simulated with confidence
+        int deathStep = 0;
+        float clearance = 60.f;
+        std::string reason;
+        bool launched = false; // the press made the player jump / flip
+        int landedAt = 0;      // tick that jump came back down (0 = not yet)
+    };
+
+    // The hidden ghost: a copy of the player's state stepped forward against a frozen copy of the
+    // nearby level. It owns all of its state, so running it never touches the real game.
+    class Ghost {
+    public:
+        Ghost(
+            PlayerSnap const& start, std::vector<LiveObject> const& objects, Bounds const& bounds,
+            Calibration const& calibration, double dt, double xSpeed
+        );
+
+        SimResult run(InputPlan const& plan, int horizon) const;
+
+    private:
+        PlayerSnap m_start;
+        std::vector<LiveObject> const& m_objects;
+        Bounds m_bounds;
+        Calibration const& m_cal;
+        double m_dt;
+        double m_xSpeed;
+    };
+
+    // Fraction of the player hitbox that must stay out of blocks (GD's inner hitbox).
+    inline constexpr float kInnerHitbox = 0.3f;
+}
