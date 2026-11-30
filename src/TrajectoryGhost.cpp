@@ -296,7 +296,10 @@ namespace sp {
                     if (pressNow) fire = OrbRule::Yes;
                     else if (holding) {
                         if (enteredAt[i] == 1 && s == 1 && plan.pressAt != 1) fire = obj.used ? OrbRule::No : OrbRule::Unknown;
-                        else fire = cal.holdEntryRule(ringSincePress);
+                        else {
+                            int gap = plan.pressAt > 0 && s >= plan.pressAt ? s - plan.pressAt : s + plan.pressedTicksAgo;
+                            fire = cal.holdEntryRule(ringSincePress, gap);
+                        }
                     }
                     else if (plan.releaseAt > 0 && plan.releaseAt < s && plan.pressAt > 0 && enteredAt[i] == s) {
                         fire = cal.tapEntryRule(s - plan.releaseAt);

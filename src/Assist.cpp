@@ -295,6 +295,8 @@ namespace sp {
             InputPlan plan;
             plan.holding0 = down ? holding0 : true;
             plan.ringSincePress0 = m_ringSincePress;
+            // Ghost step s is real tick (nextInputStep() - 1 + s).
+            plan.pressedTicksAgo = std::max(0, this->nextInputStep() - 1 - m_lastPressReached);
             if (down) {
                 plan.pressAt = 1 + latency + delay;
                 plan.releaseAt = plan.pressAt + hold;
@@ -404,7 +406,8 @@ namespace sp {
         if (!this->layerIsLive(layer)) return false;
 
         bool const ours = button == kJumpButton && player1;
-        int const naturalStep = m_step + 1;
+        int const naturalStep = this->nextInputStep();
+        if (ours) (m_inStep ? m_inputsInTick : m_inputsBetweenTicks)++;
 
         // Keep ordering: if anything for this button is still queued, this input queues behind it.
         if (ours && !m_queue.empty()) {
@@ -540,6 +543,7 @@ namespace sp {
     void Assist::beforeStep(GJBaseGameLayer* layer, float dt) {
         if (!this->layerIsLive(layer)) return;
         ++m_step;
+        m_inStep = true;
         if (dt > 0.f) {
             m_dts.push_back(dt);
             if (m_dts.size() > 16) m_dts.erase(m_dts.begin());
@@ -561,6 +565,7 @@ namespace sp {
     }
 
     void Assist::afterStep(GJBaseGameLayer* layer, float) {
+        m_inStep = false;
         if (!this->layerIsLive(layer)) return;
         World::get().tick();
     }
@@ -601,7 +606,7 @@ namespace sp {
                     ++m_latencyExpired;
                     m_expectEffectStep = -1;
                 }
-                else if (late >= 0 && kicked) {
+                else if (late >= -2 && kicked) {
                     ++m_latencyMatched;
                     if (m_expectInjected) {
                         m_injectLatencies.push_back(late);
@@ -697,7 +702,12 @@ namespace sp {
                 bool clean = prev.mode == cur.mode && prev.mini == cur.mini && !cur.touchedPadOrPortal &&
                     !(cur.unpredictableWhy & (1 | 8 | 32)) && isModelled(cur.mode) && cur.mode != Mode::Wave;
                 ++m_orbFiresSeen;
-                if (!clean) ++m_orbFiresDirty;
+                if (!clean) {
+                    ++m_orbFiresDirty;
+                    uint16_t why = cur.disturbedWhy | (cur.touchedPadOrPortal ? 8 : 0) | ((cur.unpredictableWhy & 1) ? 16 : 0) |
+                        ((cur.unpredictableWhy & 8) ? 128 : 0) | ((cur.unpredictableWhy & 32) ? 256 : 0);
+                    for (int b = 0; b < 10; ++b) if (why & (1 << b)) ++m_orbDirtyFlags[b];
+                }
                 if (clean) {
                     cal.observeOrb(fired->orbType, cur.mode, cur.mini, prev.upside, cur.v, prev.upside != cur.upside);
                 }
@@ -708,7 +718,7 @@ namespace sp {
                     if (auto it = m_orbEnteredAt.find(fired->uid); it != m_orbEnteredAt.end()) {
                         int entered = it->second;
                         if (holding && entered > m_lastPressReached) {
-                            cal.observeHoldEntry(m_ringSincePress, true);
+                            cal.observeHoldEntry(m_ringSincePress, true, entered - m_lastPressReached);
                         }
                         else if (!holding && released && entered > m_lastReleaseReached) {
                             cal.observeTapEntry(entered - m_lastReleaseReached, true);
@@ -738,7 +748,7 @@ namespace sp {
 
             if (holding && !freshPress && entered > m_lastPressReached && !m_holdEvidence.contains(obj->uid)) {
                 m_holdEvidence.insert(obj->uid);
-                cal.observeHoldEntry(m_ringSincePress, false);
+                cal.observeHoldEntry(m_ringSincePress, false, entered - m_lastPressReached);
             }
             else if (!holding && released && entered > m_lastReleaseReached && !m_tapEvidence.contains(obj->uid)) {
                 m_tapEvidence.insert(obj->uid);
@@ -759,13 +769,15 @@ namespace sp {
         return fmt::format(
             "Ticks\n  observed {} (moving {}, still {}), tick length {:.6f}, x speed {:.2f}/unit\n"
             "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n"
-            "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {}, ambiguous {})\n",
+            "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {} [{}], ambiguous {})\n"
+            "  clicks handed over mid-tick {}, between ticks {}\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),
             m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level"),
             TrajectoryGhost::get().describe(),
             Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)",
-            m_latencyMatched, m_latencyExpired, m_orbFiresSeen, m_orbFiresDirty, m_orbFiresAmbiguous
+            m_latencyMatched, m_latencyExpired, m_orbFiresSeen, m_orbFiresDirty, describeFlagCounts(m_orbDirtyFlags),
+            m_orbFiresAmbiguous, m_inputsInTick, m_inputsBetweenTicks
         );
     }
 

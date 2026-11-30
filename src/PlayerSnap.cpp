@@ -50,16 +50,18 @@ namespace sp {
         s.dead = p->m_isDead;
         s.sideways = p->m_isSideways;
         s.locked = p->m_isLocked || p->m_controlsDisabled || p->m_inputsLocked;
-        s.disturbed = p->m_touchedRing || p->m_touchedCustomRing || p->m_touchedGravityPortal ||
-            p->m_touchedPad || p->m_isDashing || p->m_isOnSlope || p->m_wasOnSlope ||
-            p->m_affectedByForces || p->m_wasTeleported || p->m_usedRingThisStep;
+        s.disturbedWhy = (p->m_touchedRing ? 1 : 0) | (p->m_touchedCustomRing ? 2 : 0) | (p->m_touchedGravityPortal ? 4 : 0) |
+            (p->m_touchedPad ? 8 : 0) | (p->m_isDashing ? 16 : 0) | (p->m_isOnSlope ? 32 : 0) | (p->m_wasOnSlope ? 64 : 0) |
+            (p->m_affectedByForces ? 128 : 0) | (p->m_wasTeleported ? 256 : 0) | (p->m_usedRingThisStep ? 512 : 0);
+        s.disturbed = s.disturbedWhy != 0;
         s.unpredictableWhy = (p->m_isDashing ? 1 : 0) | (p->m_isOnSlope ? 2 : 0) | (p->m_wasOnSlope ? 4 : 0) |
             (p->m_affectedByForces ? 8 : 0) | (p->m_isAccelerating ? 16 : 0) | (p->m_wasTeleported ? 32 : 0);
         // Bit 16 (m_isAccelerating) is kept for the report but never blocks anything: in the game it turns on
         // during ordinary jumps and orb boosts.
         s.unpredictable = (s.unpredictableWhy & ~16) != 0;
         s.usedRing = p->m_usedRingThisStep;
-        s.touchedPadOrPortal = p->m_touchedPad || p->m_touchedGravityPortal || p->m_touchedCustomRing;
+        // (m_touchedCustomRing is not counted: it goes up for ordinary orbs too.)
+        s.touchedPadOrPortal = p->m_touchedPad || p->m_touchedGravityPortal;
         s.valid = true;
         return s;
     }

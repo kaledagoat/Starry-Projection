@@ -161,8 +161,8 @@ int main() {
 
         // What the mod's game-side code reports after watching the player use the orb three times.
         for (int i = 0; i < 3; ++i) cal.observeOrb(11, Mode::Cube, false, false, ORB_V, false);
-        cal.observeHoldEntry(false, true);
-        cal.observeHoldEntry(false, true);
+        cal.observeHoldEntry(false, true, 3);
+        cal.observeHoldEntry(false, true, 4);
         expect(cal.orbImpulse(11, Mode::Cube, false, false).has_value(), "yellow orb learned from three uses");
 
         std::vector<LiveObject> objs;
@@ -340,6 +340,21 @@ int main() {
             if (r.outcome != SimOutcome::Unsure && ghostAlive != truthBefore(92, d)) ++wrong;
         }
         expect(wrong == 0, "in that tick order the ghost still matches ground truth for every delay");
+    }
+
+    // ------------------------------------------------------------------ hold-into-orb window
+    {
+        Calibration c;
+        bool priorYes = c.holdEntryRule(false, 50) == OrbRule::Yes && c.holdEntryRule(true, 2) == OrbRule::Unknown;
+        c.observeHoldEntry(false, true, 2);
+        c.observeHoldEntry(false, true, 3);
+        c.observeHoldEntry(false, false, 30);
+        bool window = c.holdEntryRule(false, 2) == OrbRule::Yes && c.holdEntryRule(false, 40) == OrbRule::No &&
+            c.holdEntryRule(false, 10) == OrbRule::Unknown;
+        c.observeHoldEntry(false, false, 3); // contradicts a hit at the same gap
+        bool conflict = c.holdEntryRule(false, 3) == OrbRule::Unknown;
+        std::printf("\nHold window: prior %d, learned window %d, conflict handled %d\n", priorYes, window, conflict);
+        expect(priorYes && window && conflict, "hold-into-orb is learned as a time window after the press");
     }
 
     // ------------------------------------------------------------------ persistence

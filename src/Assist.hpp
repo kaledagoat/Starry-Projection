@@ -138,6 +138,13 @@ namespace sp {
         int m_orbFiresSeen = 0;
         int m_orbFiresDirty = 0;
         int m_orbFiresAmbiguous = 0;
+        int m_orbDirtyFlags[10] = {};
+        int m_inputsInTick = 0;
+        int m_inputsBetweenTicks = 0;
+        // True while the game is inside one of its physics ticks. GD can hand inputs over mid-tick; those
+        // apply on the current tick, not the next one.
+        bool m_inStep = false;
+        int nextInputStep() const { return m_inStep ? m_step : m_step + 1; }
 
         std::vector<LiveObject> m_scratch;
 

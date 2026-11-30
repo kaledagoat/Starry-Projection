@@ -42,6 +42,7 @@ namespace sp {
         bool sideways = false;
         bool locked = false;
         bool disturbed = false;     // touched a ring, pad, portal, dash, slope or force this step
+        uint16_t disturbedWhy = 0;  // see kDisturbNames
         bool unpredictable = false; // dashing, on a slope, pushed by a force or teleported: no prediction
         uint8_t unpredictableWhy = 0; // bit 0 dash, 1 slope, 2 left slope, 3 force, 4 accelerating, 5 teleported
         bool usedRing = false;      // the game fired an orb this step
@@ -121,15 +122,15 @@ namespace sp {
         // ---- orbs
         // The game fired an orb: what the velocity became, and whether gravity flipped.
         void observeOrb(int orbType, Mode mode, bool mini, bool upsideBefore, double vAfter, bool flipped);
-        // The button was held (pressed before touching the orb) while touching it. afterRing: another
-        // orb was already used during this press.
-        void observeHoldEntry(bool afterRing, bool fired);
+        // The button was held (pressed `gap` ticks before touching the orb) while touching it. afterRing:
+        // another orb was already used during this press.
+        void observeHoldEntry(bool afterRing, bool fired, int gap);
         // A tap was released `gap` ticks before the player touched the orb.
         void observeTapEntry(int gap, bool fired);
 
         std::optional<double> orbImpulse(int orbType, Mode mode, bool mini, bool upside) const;
         std::optional<bool> orbFlips(int orbType, Mode mode, bool mini, bool upside) const;
-        OrbRule holdEntryRule(bool afterRing) const;
+        OrbRule holdEntryRule(bool afterRing, int gap) const;
         OrbRule tapEntryRule(int gap) const;
         std::string orbSummary() const;
         // Multi-line description of every measurement (samples, agreement, estimate), for Copy Log.
@@ -178,13 +179,18 @@ namespace sp {
         int m_jumpSeen = 0;
         int m_jumpDirty = 0;
         int m_jumpNoPress = 0;
+        int m_jumpDirtyFlags[10] = {};
         std::unordered_map<uint32_t, bool> m_announced;
 
         uint32_t orbKey(int orbType, Mode mode, bool mini, bool upside) const;
         std::unordered_map<uint32_t, Robust> m_orbImpulse;
         std::unordered_map<uint32_t, std::pair<int, int>> m_orbFlip; // (flipped, didn't)
-        int m_holdYes[2] = { 0, 0 }; // [afterRing]
+        int m_holdYes[2] = { 0, 0 }; // [afterRing], totals for the report
         int m_holdNo[2] = { 0, 0 };
+        // Holding into an orb fires it only if the press was recent enough: the longest press-to-touch gap
+        // seen firing and the shortest seen not firing.
+        int m_holdMaxHit[2] = { -1, -1 };
+        int m_holdMinMiss[2] = { 1 << 20, 1 << 20 };
         int m_tapMaxHit = -1;        // largest release-to-touch gap that still fired
         int m_tapMinMiss = 1 << 20;  // smallest gap that did not
     };
@@ -204,6 +210,7 @@ namespace sp {
         // judged on its own arc; whatever comes after that is the player's next input's business.
         int settleTicks = 0;
         bool ringSincePress0 = false; // an orb was already used during the current press
+        int pressedTicksAgo = 1 << 20; // for holding0: how long before step 1 that press reached the game
     };
 
     enum class SimOutcome : uint8_t { Survived, Died, Unsure };
@@ -238,6 +245,13 @@ namespace sp {
         double m_dt;
         double m_xSpeed;
     };
+
+    // Names of the PlayerSnap::disturbedWhy bits.
+    inline constexpr char const* kDisturbNames[10] = {
+        "touching orb", "special orb flag", "gravity portal", "pad", "dashing", "on slope", "left slope",
+        "force", "teleported", "orb fired",
+    };
+    std::string describeFlagCounts(int const (&counts)[10]);
 
     // Fraction of the player hitbox that must stay out of blocks (GD's inner hitbox).
     inline constexpr float kInnerHitbox = 0.3f;

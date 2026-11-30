@@ -134,6 +134,16 @@ namespace sp {
         return static_cast<double>(agree) / static_cast<double>(xs.size());
     }
 
+    std::string describeFlagCounts(int const (&counts)[10]) {
+        std::string out;
+        for (int b = 0; b < 10; ++b) {
+            if (!counts[b]) continue;
+            if (!out.empty()) out += ", ";
+            out += fmt::format("{} {}", kDisturbNames[b], counts[b]);
+        }
+        return out.empty() ? "none" : out;
+    }
+
     // ---------------------------------------------------------------- calibration
 
     namespace {
@@ -201,7 +211,11 @@ namespace sp {
             bool groundedNow = prev.onGround || cur.onGround || (step - m_lastGroundedStep) <= 2;
             if (groundedNow && std::fabs(dv) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0) {
                 ++m_jumpSeen;
-                if (!clean) ++m_jumpDirty;
+                if (!clean) {
+                    ++m_jumpDirty;
+                    uint16_t why = prev.disturbedWhy | cur.disturbedWhy;
+                    for (int b = 0; b < 10; ++b) if (why & (1 << b)) ++m_jumpDirtyFlags[b];
+                }
                 else if (!pressRecent && !input.holding) ++m_jumpNoPress;
             }
         }
@@ -360,7 +374,7 @@ namespace sp {
         auto sorted = m_latencies;
         std::sort(sorted.begin(), sorted.end());
         if (sorted.back() - sorted.front() > 1) return 0;
-        return std::clamp(sorted[sorted.size() / 2], 0, 8);
+        return std::clamp(sorted[sorted.size() / 2], 0, 8); // (an early sample means inputs land on the same tick)
     }
 
     void Calibration::notePressEffect(int latency) {
@@ -419,18 +433,14 @@ namespace sp {
         }
     }
 
-    void Calibration::observeHoldEntry(bool afterRing, bool fired) {
+    void Calibration::observeHoldEntry(bool afterRing, bool fired, int gap) {
         int i = afterRing ? 1 : 0;
-        auto before = this->holdEntryRule(afterRing);
         (fired ? m_holdYes[i] : m_holdNo[i])++;
-        m_dirty = true;
-        auto after = this->holdEntryRule(afterRing);
-        if (after != before && after != OrbRule::Unknown) {
-            logInfo(
-                "Ghost learned: holding into an orb{} {} fire it",
-                afterRing ? " after already using one" : "", after == OrbRule::Yes ? "does" : "does not"
-            );
+        if (gap >= 0) {
+            if (fired) m_holdMaxHit[i] = std::max(m_holdMaxHit[i], gap);
+            else m_holdMinMiss[i] = std::min(m_holdMinMiss[i], gap);
         }
+        m_dirty = true;
     }
 
     void Calibration::observeTapEntry(int gap, bool fired) {
@@ -456,15 +466,17 @@ namespace sp {
         return std::nullopt;
     }
 
-    OrbRule Calibration::holdEntryRule(bool afterRing) const {
+    OrbRule Calibration::holdEntryRule(bool afterRing, int gap) const {
         int i = afterRing ? 1 : 0;
-        int yes = m_holdYes[i], no = m_holdNo[i];
-        if (yes >= 2 && no == 0) return OrbRule::Yes;
-        if (no >= 2 && yes == 0) return OrbRule::No;
-        // Without evidence: holding into a fresh orb fires it (GD's long-standing behaviour). After an
-        // orb was already used in the same press it is not assumed either way.
-        if (yes == 0 && no == 0) return afterRing ? OrbRule::Unknown : OrbRule::Yes;
-        if (yes > 0 && no == 0) return afterRing ? OrbRule::Unknown : OrbRule::Yes;
+        int maxHit = m_holdMaxHit[i], minMiss = m_holdMinMiss[i];
+        bool const anyMiss = minMiss < (1 << 20);
+        // Never seen a held click fail to fire: GD's long-standing behaviour is that it fires (for the
+        // first orb of a press; after another orb nothing is assumed until seen).
+        if (!anyMiss) return (maxHit >= 0 || !afterRing) ? OrbRule::Yes : OrbRule::Unknown;
+        // Seen both: fires within the window, not beyond it, unknown in between or where they overlap.
+        if (gap <= maxHit && gap < minMiss) return OrbRule::Yes;
+        if (gap >= minMiss && gap > maxHit) return OrbRule::No;
+        if (maxHit < 0 && gap < minMiss) return afterRing ? OrbRule::Unknown : OrbRule::Yes;
         return OrbRule::Unknown;
     }
 
@@ -565,13 +577,17 @@ namespace sp {
             );
         }
         out += fmt::format(
-            "  hold into orb: fired {} / not {}; after another orb: fired {} / not {}; tap buffer: hit<={} miss>={}\n",
-            m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1], m_tapMaxHit, m_tapMinMiss >= (1 << 20) ? -1 : m_tapMinMiss
+            "  hold into orb: fired {} / not {} (fires up to {}t after the press, not from {}t); after another orb: fired {} / not {}; tap buffer: hit<={} miss>={}\n",
+            m_holdYes[0], m_holdNo[0], m_holdMaxHit[0], m_holdMinMiss[0] >= (1 << 20) ? -1 : m_holdMinMiss[0],
+            m_holdYes[1], m_holdNo[1], m_tapMaxHit, m_tapMinMiss >= (1 << 20) ? -1 : m_tapMinMiss
         );
         std::string lat;
         for (int l : m_latencies) lat += fmt::format(" {}", l);
         out += fmt::format("  press latency: {} (samples:{})\n", this->pressLatency(), lat.empty() ? " none" : lat);
-        out += fmt::format("  jump-like speed-ups seen: {} (rejected: {} touching something, {} with no press)\n", m_jumpSeen, m_jumpDirty, m_jumpNoPress);
+        out += fmt::format(
+            "  jump-like speed-ups seen: {} (rejected: {} touching something [{}], {} with no press)\n",
+            m_jumpSeen, m_jumpDirty, describeFlagCounts(m_jumpDirtyFlags), m_jumpNoPress
+        );
         return out;
     }
 
@@ -623,6 +639,7 @@ namespace sp {
         for (auto const& [k, r] : m_vRange) out += fmt::format("R {} {:.9g} {:.9g}\n", k, r.first, r.second);
         for (auto const& [k, f] : m_orbFlip) out += fmt::format("F {} {} {}\n", k, f.first, f.second);
         out += fmt::format("H 0 {} {}\nH 1 {} {}\n", m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1]);
+        out += fmt::format("G 0 {} {}\nG 1 {} {}\n", m_holdMaxHit[0], m_holdMinMiss[0], m_holdMaxHit[1], m_holdMinMiss[1]);
         out += fmt::format("P 0 {} {}\n", m_tapMaxHit, m_tapMinMiss);
         out += "L 0";
         for (int l : m_latencies) out += fmt::format(" {}", l);
@@ -658,6 +675,10 @@ namespace sp {
             else if (tag == "H" && key < 2 && nums.size() == 2) {
                 loaded.m_holdYes[key] = static_cast<int>(nums[0]);
                 loaded.m_holdNo[key] = static_cast<int>(nums[1]);
+            }
+            else if (tag == "G" && key < 2 && nums.size() == 2) {
+                loaded.m_holdMaxHit[key] = static_cast<int>(nums[0]);
+                loaded.m_holdMinMiss[key] = static_cast<int>(nums[1]);
             }
             else if (tag == "P" && nums.size() == 2) {
                 loaded.m_tapMaxHit = static_cast<int>(nums[0]);
@@ -760,7 +781,8 @@ namespace sp {
                             fire = obj.used ? OrbRule::No : OrbRule::Unknown;
                         }
                         else {
-                            fire = m_cal.holdEntryRule(ringSincePress);
+                            int gap = plan.pressAt > 0 && s >= plan.pressAt ? s - plan.pressAt : s + plan.pressedTicksAgo;
+                            fire = m_cal.holdEntryRule(ringSincePress, gap);
                         }
                     }
                     else if (plan.releaseAt > 0 && plan.releaseAt < s && plan.pressAt > 0 && enteredAt[i] == s) {
