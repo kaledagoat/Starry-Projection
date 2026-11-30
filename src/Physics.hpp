@@ -41,7 +41,10 @@ namespace sp {
         bool dead = false;
         bool sideways = false;
         bool locked = false;
-        bool disturbed = false; // touched a ring, pad, portal, dash, slope or force this step
+        bool disturbed = false;     // touched a ring, pad, portal, dash, slope or force this step
+        bool unpredictable = false; // dashing, on a slope, pushed by a force or teleported: no prediction
+        bool usedRing = false;      // the game fired an orb this step
+        bool touchedPadOrPortal = false;
         bool valid = false;
     };
 
@@ -57,6 +60,20 @@ namespace sp {
         double sd() const;
         bool trusted(int minSamples, double relTol, double absTol) const;
     };
+
+    // Orbs the ghost understands (the GameObjectType values of the game's ring objects).
+    enum class OrbType : uint8_t {
+        Yellow = 11,
+        Pink = 12,
+        Blue = 13,  // gravity orb
+        Green = 29,
+        Black = 32, // drop orb
+        Red = 35,
+    };
+    char const* orbName(int orbType);
+
+    // Whether the game fires an orb in a given situation, as far as has been observed.
+    enum class OrbRule : uint8_t { No, Yes, Unknown };
 
     // What the player did during one physics step, as seen by the game.
     struct StepInput {
@@ -85,6 +102,21 @@ namespace sp {
         int pressLatency() const;
         void notePressEffect(int latency);
 
+        // ---- orbs
+        // The game fired an orb: what the velocity became, and whether gravity flipped.
+        void observeOrb(int orbType, Mode mode, bool mini, bool upsideBefore, double vAfter, bool flipped);
+        // The button was held (pressed before touching the orb) while touching it. afterRing: another
+        // orb was already used during this press.
+        void observeHoldEntry(bool afterRing, bool fired);
+        // A tap was released `gap` ticks before the player touched the orb.
+        void observeTapEntry(int gap, bool fired);
+
+        std::optional<double> orbImpulse(int orbType, Mode mode, bool mini, bool upside) const;
+        std::optional<bool> orbFlips(int orbType, Mode mode, bool mini, bool upside) const;
+        OrbRule holdEntryRule(bool afterRing) const;
+        OrbRule tapEntryRule(int gap) const;
+        std::string orbSummary() const;
+
         bool ready(Mode mode, bool mini, bool upside) const;
         std::string describe(Mode mode, bool mini, bool upside) const;
         std::string summary() const;
@@ -103,6 +135,14 @@ namespace sp {
         int m_lastInputStep = -100;
         int m_lastPressStep = -100;
         std::unordered_map<uint32_t, bool> m_announced;
+
+        uint32_t orbKey(int orbType, Mode mode, bool mini, bool upside) const;
+        std::unordered_map<uint32_t, Stat> m_orbImpulse;
+        std::unordered_map<uint32_t, Stat> m_orbFlip;
+        int m_holdYes[2] = { 0, 0 }; // [afterRing]
+        int m_holdNo[2] = { 0, 0 };
+        int m_tapMaxHit = -1;        // largest release-to-touch gap that still fired
+        int m_tapMinMiss = 1 << 20;  // smallest gap that did not
     };
 
     struct Bounds {
@@ -119,6 +159,7 @@ namespace sp {
         // > 0: stop (survived) this many ticks after the jump the press caused has landed. The press is
         // judged on its own arc; whatever comes after that is the player's next input's business.
         int settleTicks = 0;
+        bool ringSincePress0 = false; // an orb was already used during the current press
     };
 
     enum class SimOutcome : uint8_t { Survived, Died, Unsure };
@@ -131,6 +172,7 @@ namespace sp {
         std::string reason;
         bool launched = false; // the press made the player jump / flip
         int landedAt = 0;      // tick that jump came back down (0 = not yet)
+        bool orbHit = false;   // the ghost used an orb
     };
 
     // The hidden ghost: a copy of the player's state stepped forward against a frozen copy of the

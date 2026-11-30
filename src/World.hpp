@@ -11,7 +11,8 @@ namespace sp {
         Solid,   // blocks: land on them, die if the inner hitbox enters them
         Hazard,  // spikes, saws: die on contact
         Slope,   // not modelled: the ghost stops trusting itself here
-        Special, // portals, orbs, pads, speed changers: not modelled, same as slopes
+        Special, // portals, pads, dash/spider/teleport orbs, speed changers: not modelled
+        Orb,     // yellow, pink, red, blue, green and black orbs: learned from the player
     };
 
     // Axis-aligned box in level coordinates.
@@ -31,6 +32,9 @@ namespace sp {
         ObjKind kind = ObjKind::Solid;
         bool approximate = false; // rotated by a non-right angle: the AABB is bigger than the real hitbox
         int objectID = 0;
+        int uid = 0;              // the game's unique id for this object instance
+        uint8_t orbType = 0;      // for ObjKind::Orb: the GameObjectType value
+        bool used = false;        // for ObjKind::Orb: the real player already fired it this attempt
     };
 
     // Read-only index of the collidable objects in the current level, sorted by X so a lookahead

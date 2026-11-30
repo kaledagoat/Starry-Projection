@@ -136,6 +136,116 @@ int main() {
         expect(!r.launched, "a tap that causes no jump is not treated as launching one");
     }
 
+    // ------------------------------------------------------------------ orbs
+    // A yellow orb hanging in the air, then a row of floor spikes. The cube starts at the top of a jump
+    // and falls through the orb: catching the orb clears the spikes, missing it lands on them.
+    // Synthetic game rules: a press while touching fires the orb, holding into an orb fires it, a tap
+    // released before touching it does not. The orb sets the velocity to ORB_V.
+    {
+        constexpr double ORB_V = 10.4;
+        AABB orbBox { 60.f, 132.f, 96.f, 168.f };
+        std::vector<AABB> spikes;
+        for (float sx : { 100.f, 120.f, 140.f }) spikes.push_back({ sx, 90.f, sx + 12.f, 102.f });
+
+        std::printf("\nOrbs: not learned yet -> ");
+        {
+            std::vector<LiveObject> objs(1);
+            objs[0].rect = orbBox; objs[0].kind = ObjKind::Orb; objs[0].orbType = 11; objs[0].uid = 1;
+            PlayerSnap st; st.x = 30; st.y = 190; st.v = 0; st.valid = true;
+            Ghost gh(st, objs, bounds, cal, DT, VX);
+            InputPlan pl; pl.pressAt = 4; pl.releaseAt = 30; pl.settleTicks = 12;
+            auto r = gh.run(pl, 200);
+            std::printf("%s (%s)\n", outcome(r), r.reason.c_str());
+            expect(r.outcome == SimOutcome::Unsure, "an orb the ghost hasn't seen used makes it unsure");
+        }
+
+        // What the mod's game-side code reports after watching the player use the orb three times.
+        for (int i = 0; i < 3; ++i) cal.observeOrb(11, Mode::Cube, false, false, ORB_V, false);
+        cal.observeHoldEntry(false, true);
+        cal.observeHoldEntry(false, true);
+        expect(cal.orbImpulse(11, Mode::Cube, false, false).has_value(), "yellow orb learned from three uses");
+
+        std::vector<LiveObject> objs;
+        { LiveObject o; o.rect = orbBox; o.kind = ObjKind::Orb; o.orbType = 11; o.uid = 1; objs.push_back(o); }
+        for (auto const& b : spikes) { LiveObject o; o.rect = b; o.kind = ObjKind::Hazard; objs.push_back(o); }
+
+        auto truthOrb = [&](int pressAt, int releaseAt, bool& usedOrb) {
+            Truth tt; tt.x = 30; tt.y = 190; tt.v = 0; tt.ground = false;
+            bool used = false, ringSincePress = false;
+            for (int st = 1; st <= 200; ++st) {
+                bool pressNow = st == pressAt;
+                bool hold = st >= pressAt && st < releaseAt;
+                if (pressNow) ringSincePress = false;
+                bool touching = tt.x - HALF < orbBox.maxX && tt.x + HALF > orbBox.minX && tt.y - HALF < orbBox.maxY && tt.y + HALF > orbBox.minY;
+                bool fire = touching && !used && (pressNow || (hold && !ringSincePress));
+                if (fire) {
+                    tt.v = ORB_V; tt.ground = false; used = true; ringSincePress = true;
+                    tt.x += VX * DT; tt.y += C * tt.v * DT;
+                }
+                else {
+                    step(tt, hold);
+                }
+                if (tt.y - HALF <= FLOOR) { tt.y = FLOOR + HALF; tt.v = 0; tt.ground = true; }
+                for (auto const& b : spikes) {
+                    if (tt.x - HALF < b.maxX && tt.x + HALF > b.minX && tt.y - HALF < b.maxY && tt.y + HALF > b.minY) { usedOrb = used; return false; }
+                }
+                if (tt.ground && used) { usedOrb = used; return true; } // landed after the boost
+            }
+            usedOrb = used;
+            return true;
+        };
+        auto ghostOrb = [&](int pressAt, int releaseAt) {
+            PlayerSnap st; st.x = 30; st.y = 190; st.v = 0; st.valid = true;
+            Ghost gh(st, objs, bounds, cal, DT, VX);
+            InputPlan pl; pl.pressAt = pressAt; pl.releaseAt = releaseAt; pl.settleTicks = 12;
+            return gh.run(pl, 200);
+        };
+
+        std::printf("\nShort tap (3 ticks) at different times; the cube touches the orb from about tick 15:\n");
+        // "unsure" is an allowed answer (the mod then leaves the input alone); a confident wrong answer is not.
+        int wrongOrb = 0, unsureOrb = 0;
+        for (int p = 1; p <= 30; p += 2) {
+            bool used = false;
+            bool truthAlive = truthOrb(p, p + 3, used);
+            auto r = ghostOrb(p, p + 3);
+            bool ghostAlive = r.outcome == SimOutcome::Survived;
+            if (r.outcome == SimOutcome::Unsure) ++unsureOrb;
+            else if (ghostAlive != truthAlive || r.orbHit != used) ++wrongOrb;
+            std::printf("  tap at %2d: ghost %-8s orb=%d (%s)   truth %s orb=%d\n", p, outcome(r), r.orbHit,
+                r.reason.empty() ? "-" : r.reason.c_str(), truthAlive ? "survives" : "DIES", used);
+        }
+        std::printf("  -> %d confidently wrong, %d unsure (clicks at the orb's edge)\n", wrongOrb, unsureOrb);
+        expect(wrongOrb == 0, "ghost is never confidently wrong about a tap, including whether the orb fires");
+        expect(unsureOrb <= 2, "ghost is only unsure right at the orb's edge");
+
+        // The early-click fix itself: a tap at tick 9 is released before reaching the orb.
+        auto early = ghostOrb(9, 12);
+        int chosen = 0;
+        for (int d = 1; d <= 10 && !chosen; ++d) {
+            auto a = ghostOrb(9 + d, 12 + d), b = ghostOrb(10 + d, 13 + d);
+            if (a.outcome == SimOutcome::Survived && b.outcome == SimOutcome::Survived && a.orbHit && b.orbHit
+                && std::min(a.clearance, b.clearance) >= 2.f) chosen = d;
+        }
+        bool usedA = false, usedB = false;
+        bool truthChosen = chosen && truthOrb(9 + chosen, 12 + chosen, usedA) && truthOrb(10 + chosen, 13 + chosen, usedB);
+        std::printf("\nEarly tap at 9: ghost %s; first robust delay that catches the orb: %d (truth: %s)\n",
+            outcome(early), chosen, truthChosen ? "survives" : "DIES");
+        expect(early.outcome == SimOutcome::Died && !early.orbHit, "early tap misses the orb and is flagged");
+        expect(chosen > 0 && truthChosen && usedA, "a short delay lands the tap in the orb, and it truly survives");
+
+        auto held = ghostOrb(5, 40);
+        bool usedH = false;
+        std::printf("Same press held into the orb: ghost %s orb=%d, truth %s\n", outcome(held), held.orbHit,
+            truthOrb(5, 40, usedH) ? "survives" : "DIES");
+        expect(held.outcome == SimOutcome::Survived && held.orbHit, "holding into the orb fires it (no fix needed)");
+
+        // A second orb right after the first, while still holding: the rule for that hasn't been seen.
+        objs.push_back([&] { LiveObject o; o.rect = { 100.f, 215.f, 136.f, 251.f }; o.kind = ObjKind::Orb; o.orbType = 11; o.uid = 2; return o; }());
+        auto twoOrbs = ghostOrb(14, 80);
+        std::printf("Holding through two orbs: ghost %s (%s)\n", outcome(twoOrbs), twoOrbs.reason.c_str());
+        expect(twoOrbs.outcome == SimOutcome::Unsure, "holding into a second orb is 'unsure' until observed");
+    }
+
     PlayerSnap ship; ship.x = 0; ship.y = 200; ship.mode = Mode::Ship; ship.valid = true;
     Ghost g2(ship, objs, bounds, cal, DT, VX);
     InputPlan p2; p2.pressAt = 1; p2.releaseAt = 10;

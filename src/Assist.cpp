@@ -41,7 +41,27 @@ namespace sp {
 
     // ------------------------------------------------------------------ lifecycle
 
+    void Assist::resetOrbState() {
+        m_usedOrbs.clear();
+        m_orbEnteredAt.clear();
+        m_holdEvidence.clear();
+        m_tapEvidence.clear();
+        m_ringSincePress = false;
+    }
+
+    void Assist::notePressReached(int step) {
+        m_lastPressReached = step;
+        m_ringSincePress = false;
+        m_holdEvidence.clear();
+        m_tapEvidence.clear();
+    }
+
+    void Assist::noteReleaseReached(int step) {
+        m_lastReleaseReached = step;
+    }
+
     void Assist::onLevelInit() {
+        this->resetOrbState();
         World::get().clear();
         m_queue.clear();
         m_heldCount = 0;
@@ -61,6 +81,7 @@ namespace sp {
     }
 
     void Assist::onReset(PlayLayer* layer) {
+        this->resetOrbState();
         // Presses the game never saw are dropped, along with their releases. Releases for presses the
         // game did see are kept and sent on the next tick so no button is left stuck down.
         std::deque<Pending> keep;
@@ -211,7 +232,7 @@ namespace sp {
         if (!World::get().ready()) { why = "level not indexed yet"; return false; }
         if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
         if (m_tickPatternWarned) { why = "unexpected tick pattern"; return false; }
-        if (snap.disturbed) { why = "touching a ring / pad / slope"; return false; }
+        if (snap.unpredictable) { why = "dashing / on a slope / pushed by a force"; return false; }
         return true;
     }
 
@@ -230,6 +251,9 @@ namespace sp {
         float x0 = static_cast<float>(snap.x - (m_xSpeed < 0 ? reach : 60.0));
         float x1 = static_cast<float>(snap.x + (m_xSpeed < 0 ? 60.0 : reach));
         World::get().query(x0, x1, m_scratch);
+        for (auto& obj : m_scratch) {
+            if (obj.kind == ObjKind::Orb) obj.used = m_usedOrbs.contains(obj.uid);
+        }
 
         Ghost ghost(snap, m_scratch, this->currentBounds(), Calibration::get(), m_dt, m_xSpeed);
         bool const holding0 = m_heldCount > 0;
@@ -237,6 +261,7 @@ namespace sp {
         auto planFor = [&](int delay) {
             InputPlan plan;
             plan.holding0 = down ? holding0 : true;
+            plan.ringSincePress0 = m_ringSincePress;
             if (down) {
                 plan.pressAt = 1 + latency + delay;
                 plan.releaseAt = plan.pressAt + hold;
@@ -261,15 +286,20 @@ namespace sp {
 
         // A press that never made the player jump can't be blamed for a death further on; the player
         // will press again before then. Only step in if the death comes right after it.
-        if (down && !isSteered(snap.mode) && !now.launched && now.deathStep > 1 + latency + hold + 24) {
-            choice.note = fmt::format("press had no effect; \"{}\" in {}t is for a later input", now.reason, now.deathStep);
-            return choice;
-        }
+        // (Unless a slightly later press would catch an orb: missing an orb by clicking early is exactly
+        // the kind of early click this is for.)
+        bool const noEffect = down && !isSteered(snap.mode) && !now.launched && now.deathStep > 1 + latency + hold + 24;
 
         // The input as-is leads to a death. Try the same input a little later.
         std::vector<SimResult> later(maxDelay + 2);
+        bool anyOrb = false;
         for (int d = 1; d <= maxDelay + 1; ++d) {
             later[d] = ghost.run(planFor(d), horizon + d);
+            anyOrb = anyOrb || later[d].orbHit;
+        }
+        if (noEffect && !anyOrb) {
+            choice.note = fmt::format("press had no effect; \"{}\" in {}t is for a later input", now.reason, now.deathStep);
+            return choice;
         }
         int const need = std::max(now.deathStep + 6, 12);
         auto ok = [&](int d) {
@@ -283,6 +313,8 @@ namespace sp {
         for (int d = 1; d <= maxDelay; ++d) {
             // Robust: the next tick must also be safe, so being a tick late can't flip the outcome.
             if (!ok(d) || !ok(d + 1)) continue;
+            // A press that did nothing may only be moved onto an orb, never turned into a different action.
+            if (noEffect && !(later[d].orbHit && later[d + 1].orbHit)) continue;
             float clear = std::min(later[d].clearance, later[d + 1].clearance);
             // The ghost is a model; don't trust a timing that only scrapes past.
             if (clear < kMinClearance) continue;
@@ -307,8 +339,9 @@ namespace sp {
 
         choice.delay = best;
         choice.note = fmt::format(
-            "{} {}t later: avoids \"{}\" ({}t ahead), clearance {:.1f}",
-            down ? "press" : "release", best, now.reason, now.deathStep,
+            "{} {}t later{}: avoids \"{}\" ({}t ahead), clearance {:.1f}",
+            down ? "press" : "release", best, later[best].orbHit && !now.orbHit ? " (catches the orb)" : "",
+            now.reason, now.deathStep,
             std::min(later[best].clearance, later[best + 1].clearance)
         );
         (void)layer;
@@ -387,6 +420,7 @@ namespace sp {
             if (down) {
                 ++m_heldCount;
                 m_stepInput.pressed = true;
+                this->notePressReached(naturalStep);
                 if (snap.mode == Mode::Cube && snap.onGround) {
                     m_expectEffectStep = naturalStep;
                     m_expectInjected = false;
@@ -395,6 +429,7 @@ namespace sp {
             else {
                 m_heldCount = std::max(0, m_heldCount - 1);
                 m_stepInput.released = true;
+                this->noteReleaseReached(naturalStep);
             }
             return false;
         }
@@ -419,6 +454,7 @@ namespace sp {
         if (p.down) {
             ++m_heldCount;
             m_stepInput.pressed = true;
+            this->notePressReached(m_step);
             auto snap = snapPlayer(layer->m_player1);
             if (snap.mode == Mode::Cube && snap.onGround) {
                 m_expectEffectStep = m_step;
@@ -428,6 +464,7 @@ namespace sp {
         else {
             m_heldCount = std::max(0, m_heldCount - 1);
             m_stepInput.released = true;
+            this->noteReleaseReached(m_step);
         }
     }
 
@@ -486,6 +523,7 @@ namespace sp {
             }
 
             Calibration::get().observe(m_last, cur, m_dt > 0.0 ? m_dt : dt, m_stepInput, m_step);
+            this->observeOrbs(m_last, cur);
         }
 
         if (cur.valid && !cur.dead && !cur.disturbed) {
@@ -494,6 +532,89 @@ namespace sp {
         m_last = cur;
         m_stepInput = StepInput();
         m_stepInput.holding = m_heldCount > 0;
+    }
+
+    // ------------------------------------------------------------------ orbs
+
+    // Watches the real player around orbs: what each orb does to the velocity, and whether holding /
+    // tapping into an orb fires it. Everything learned here is what the ghost later relies on.
+    void Assist::observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur) {
+        float x0 = static_cast<float>(std::min(prev.x, cur.x)) - cur.halfW - 4.f;
+        float x1 = static_cast<float>(std::max(prev.x, cur.x)) + cur.halfW + 4.f;
+        World::get().query(x0, x1, m_scratch);
+
+        auto overlaps = [](PlayerSnap const& p, AABB const& r) {
+            return p.x - p.halfW < r.maxX && p.x + p.halfW > r.minX && p.y - p.halfH < r.maxY && p.y + p.halfH > r.minY;
+        };
+
+        std::vector<LiveObject const*> touching;
+        std::unordered_set<int> touchingIds;
+        for (auto const& obj : m_scratch) {
+            if (obj.kind != ObjKind::Orb) continue;
+            if (!overlaps(cur, obj.rect) && !overlaps(prev, obj.rect)) continue;
+            touching.push_back(&obj);
+            touchingIds.insert(obj.uid);
+            m_orbEnteredAt.try_emplace(obj.uid, m_step);
+        }
+        std::erase_if(m_orbEnteredAt, [&](auto const& kv) { return !touchingIds.contains(kv.first); });
+
+        auto& cal = Calibration::get();
+        bool const holding = m_heldCount > 0;
+        bool const freshPress = m_step - m_lastPressReached <= 1 + cal.pressLatency();
+        bool const released = m_lastReleaseReached > m_lastPressReached;
+
+        if (cur.usedRing) {
+            LiveObject const* fired = nullptr;
+            int candidates = 0;
+            for (auto obj : touching) {
+                if (m_usedOrbs.contains(obj->uid)) continue;
+                fired = obj;
+                ++candidates;
+            }
+            if (candidates == 1) {
+                bool clean = prev.mode == cur.mode && prev.mini == cur.mini && !cur.touchedPadOrPortal &&
+                    !cur.unpredictable && isModelled(cur.mode) && cur.mode != Mode::Wave;
+                if (clean) {
+                    cal.observeOrb(fired->orbType, cur.mode, cur.mini, prev.upside, cur.v, prev.upside != cur.upside);
+                }
+                if (!freshPress) {
+                    int entered = m_orbEnteredAt[fired->uid];
+                    if (holding && entered > m_lastPressReached) {
+                        cal.observeHoldEntry(m_ringSincePress, true);
+                    }
+                    else if (!holding && released && entered > m_lastReleaseReached) {
+                        cal.observeTapEntry(entered - m_lastReleaseReached, true);
+                    }
+                }
+                logDebug("{} fired as {} (v={:.2f})", orbName(fired->orbType), modeName(cur.mode), cur.v);
+                m_usedOrbs.insert(fired->uid);
+            }
+            else {
+                // Can't tell which one fired; don't learn from it, and don't trust any of them later.
+                for (auto obj : touching) m_usedOrbs.insert(obj->uid);
+            }
+            m_ringSincePress = true;
+            return;
+        }
+
+        // Touching an orb without it firing. Only counted when the player is well inside it for a couple of
+        // ticks, so a hitbox that is slightly off can't produce false evidence.
+        for (auto obj : touching) {
+            if (m_usedOrbs.contains(obj->uid)) continue;
+            int entered = m_orbEnteredAt[obj->uid];
+            if (m_step - entered < 2) continue;
+            bool deep = cur.x > obj->rect.minX && cur.x < obj->rect.maxX && cur.y > obj->rect.minY && cur.y < obj->rect.maxY;
+            if (!deep) continue;
+
+            if (holding && !freshPress && entered > m_lastPressReached && !m_holdEvidence.contains(obj->uid)) {
+                m_holdEvidence.insert(obj->uid);
+                cal.observeHoldEntry(m_ringSincePress, false);
+            }
+            else if (!holding && released && entered > m_lastReleaseReached && !m_tapEvidence.contains(obj->uid)) {
+                m_tapEvidence.insert(obj->uid);
+                cal.observeTapEntry(entered - m_lastReleaseReached, false);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ status

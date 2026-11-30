@@ -6,6 +6,7 @@ A Geode mod for Geometry Dash 2.2 (built against **Geode SDK v6.1.0 / GD 2.2091*
 
 - **Ghost prediction.** On each player-1 jump press (and on releases in ship and wave), the ghost replays the next ticks for "now" and for every delay up to the stage limit. It delays only if *now* dies, the delay survives, the delay plus one tick also survives (so a one-tick timing error can't flip the outcome), and the ghost clears every hazard by at least 2 units.
 - **Self-calibrating physics.** The ghost does not hard-code GD's physics. It measures gravity, jump impulse, vertical scale, terminal velocity, wave slope and horizontal speed from the real player, separately for each gamemode, size, gravity direction and gravity modifier. Until a mode has been observed, the ghost reports "unsure" and inputs pass straight through.
+- **Orbs.** Yellow, pink, red, blue, green and black orbs are simulated. Each one's effect (resulting velocity, and whether it flips gravity) is learned per gamemode, size and gravity direction from the times the real player uses it; the game's "an orb fired this tick" flag says when that happens. The ghost also learns whether holding into an orb fires it (before and after another orb in the same press) and whether a tap released just before touching one counts. A fresh click inside an orb always fires it; a click within 1.5 units of an orb's edge makes the ghost unsure. A press that did nothing may only be moved onto an orb, never turned into a different action.
 - **Prediction stages (F6):** Off, Light, Balanced, Strong, Max. The stage is saved between sessions.
 - **Control panel (F9 / SP button):** pauses the level and resumes it when closed. Shows the current stage with arrows to change it, calibration status, fix counters, and a live, color-coded log. Buttons: Copy Log, Clear, Terminal (desktop only), Settings.
 - **Terminal (desktop):** on Windows, opens a console window that streams the log. Its close button is removed, because closing a console window would also close GD; use the panel button instead. On macOS, it opens Terminal.app tailing `starryprojection.log`.
@@ -51,13 +52,14 @@ Turn on **Verbose log** in settings to see every pass-through decision and why.
 ## Limitations
 
 - Player 1's jump button only. Player 2, dual mode, platformer, rotated gameplay, robot and spider are passed through.
-- The ghost stops at portals, orbs, pads, speed changers, slopes, and blocks or spikes rotated off a right angle. A fix is only made if the death comes before those.
+- The ghost stops at portals, pads, speed changers, slopes, dash/spider/teleport orbs, and blocks or spikes rotated off a right angle. A fix is only made if the death comes before those.
+- Orbs: an orb the ghost hasn't seen used in the current gamemode/size/gravity yet, an orb already used this attempt, or orbs while in wave mode all make the ghost unsure. Learned orb knowledge lasts for the game session.
 - Objects moved by triggers are read at their current position. Their future motion inside the lookahead is not predicted.
 - Floors and ceilings are learned when the player touches them. Flying and ball sections stay "unsure" near an edge until it has been touched once.
 
 ## Status
 
 - **Compile-checked** against Geode v6.1.0 headers and the GD 2.2091 bindings for ARM64 (Android-style target), all source files.
-- **Unit-tested:** `tests/ghost_test.cpp` trains the calibration on synthetic GD-like cube physics, then checks the ghost against brute-force ground truth for an early jump into a spike, delays 0 to 12. All pass. The build command is at the top of the file; it needs no game or SDK, just a C++23 compiler and fmt headers.
+- **Unit-tested:** `tests/ghost_test.cpp` trains the calibration on synthetic GD-like cube physics, then checks the ghost against brute-force ground truth: an early jump into a spike (delays 0 to 12), and a yellow orb before a spike row (15 tap timings, a held press, and two orbs in one hold). The ghost is never confidently wrong; it is "unsure" only for clicks right at the orb's edge. All pass. The build command is at the top of the file; it needs no game or SDK, just a C++23 compiler and fmt headers.
 - **Not yet run inside Geometry Dash.** The Windows console and macOS Terminal code paths were not compiled locally; CI compiles them.
 - Geode's Index does not accept mods that are mostly AI-written. Build and use this locally.

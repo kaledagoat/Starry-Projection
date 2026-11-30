@@ -3,6 +3,8 @@
 #include "Physics.hpp"
 
 #include <deque>
+#include <unordered_map>
+#include <unordered_set>
 #include <string>
 #include <vector>
 
@@ -61,6 +63,10 @@ namespace sp {
         void noteHold(Mode mode, int ticks);
         void resetSection(PlayerSnap const& snap);
         void learnBounds(PlayerSnap const& snap);
+        void observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur);
+        void notePressReached(int step);
+        void noteReleaseReached(int step);
+        void resetOrbState();
         Bounds currentBounds() const;
 
         // tick bookkeeping
@@ -109,5 +115,14 @@ namespace sp {
         std::string m_lastDecline;
 
         std::vector<LiveObject> m_scratch;
+
+        // orbs, as the real player experiences them
+        std::unordered_set<int> m_usedOrbs;          // fired this attempt (unique ids)
+        std::unordered_map<int, int> m_orbEnteredAt; // first tick the player touched each orb it touches now
+        std::unordered_set<int> m_holdEvidence;      // orbs already counted for the current press
+        std::unordered_set<int> m_tapEvidence;
+        bool m_ringSincePress = false;
+        int m_lastPressReached = -1000;
+        int m_lastReleaseReached = -1000;
     };
 }

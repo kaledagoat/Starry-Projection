@@ -21,6 +21,18 @@ namespace sp {
         }
     }
 
+    char const* orbName(int orbType) {
+        switch (static_cast<OrbType>(orbType)) {
+            case OrbType::Yellow: return "yellow orb";
+            case OrbType::Pink: return "pink orb";
+            case OrbType::Blue: return "blue orb";
+            case OrbType::Green: return "green orb";
+            case OrbType::Black: return "black orb";
+            case OrbType::Red: return "red orb";
+            default: return "orb";
+        }
+    }
+
     bool isTwoWay(Mode mode) {
         return mode == Mode::Ship || mode == Mode::Ufo || mode == Mode::Wave || mode == Mode::Swing;
     }
@@ -43,6 +55,10 @@ namespace sp {
             return mode == Mode::Ship || mode == Mode::Robot;
         }
 
+        // How sure the ghost must be that a click lands inside an orb, in units. The game's own touch test
+        // may differ slightly from the object's box, so clicks this close to the edge are "unsure".
+        constexpr float kOrbEdge = 1.5f;
+
         struct Box {
             float minX, minY, maxX, maxY;
 
@@ -51,6 +67,9 @@ namespace sp {
             }
             static Box of(AABB const& r) {
                 return { r.minX, r.minY, r.maxX, r.maxY };
+            }
+            Box shrunk(float by) const {
+                return { minX + by, minY + by, maxX - by, maxY - by };
             }
             bool overlaps(Box const& o) const {
                 return minX < o.maxX && maxX > o.minX && minY < o.maxY && maxY > o.minY;
@@ -302,6 +321,95 @@ namespace sp {
         );
     }
 
+    uint32_t Calibration::orbKey(int orbType, Mode mode, bool mini, bool upside) const {
+        return this->shapeKey(mode, mini, upside) | (static_cast<uint32_t>(orbType & 0xff) << 8);
+    }
+
+    void Calibration::observeOrb(int orbType, Mode mode, bool mini, bool upsideBefore, double vAfter, bool flipped) {
+        auto key = this->orbKey(orbType, mode, mini, upsideBefore);
+        bool wasTrusted = this->orbImpulse(orbType, mode, mini, upsideBefore).has_value();
+        m_orbImpulse[key].add(vAfter);
+        m_orbFlip[key].add(flipped ? 1.0 : 0.0);
+        if (!wasTrusted && this->orbImpulse(orbType, mode, mini, upsideBefore)) {
+            logInfo(
+                "Ghost learned the {} as {}{}{}{}", orbName(orbType), mini ? "mini " : "", modeName(mode),
+                upsideBefore ? " (upside down)" : "", flipped ? ", it flips gravity" : ""
+            );
+        }
+    }
+
+    void Calibration::observeHoldEntry(bool afterRing, bool fired) {
+        int i = afterRing ? 1 : 0;
+        auto before = this->holdEntryRule(afterRing);
+        (fired ? m_holdYes[i] : m_holdNo[i])++;
+        auto after = this->holdEntryRule(afterRing);
+        if (after != before && after != OrbRule::Unknown) {
+            logInfo(
+                "Ghost learned: holding into an orb{} {} fire it",
+                afterRing ? " after already using one" : "", after == OrbRule::Yes ? "does" : "does not"
+            );
+        }
+    }
+
+    void Calibration::observeTapEntry(int gap, bool fired) {
+        if (gap < 1) return;
+        if (fired) m_tapMaxHit = std::max(m_tapMaxHit, gap);
+        else m_tapMinMiss = std::min(m_tapMinMiss, gap);
+    }
+
+    std::optional<double> Calibration::orbImpulse(int orbType, Mode mode, bool mini, bool upside) const {
+        auto it = m_orbImpulse.find(this->orbKey(orbType, mode, mini, upside));
+        if (it != m_orbImpulse.end() && it->second.trusted(2, 0.04, 0.05)) {
+            return it->second.mean;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<bool> Calibration::orbFlips(int orbType, Mode mode, bool mini, bool upside) const {
+        auto it = m_orbFlip.find(this->orbKey(orbType, mode, mini, upside));
+        // Every observation must agree.
+        if (it == m_orbFlip.end() || it->second.n < 1) return std::nullopt;
+        if (it->second.mean < 1e-9) return false;
+        if (it->second.mean > 1.0 - 1e-9) return true;
+        return std::nullopt;
+    }
+
+    OrbRule Calibration::holdEntryRule(bool afterRing) const {
+        int i = afterRing ? 1 : 0;
+        int yes = m_holdYes[i], no = m_holdNo[i];
+        if (yes >= 2 && no == 0) return OrbRule::Yes;
+        if (no >= 2 && yes == 0) return OrbRule::No;
+        // Without evidence: holding into a fresh orb fires it (GD's long-standing behaviour). After an
+        // orb was already used in the same press it is not assumed either way.
+        if (yes == 0 && no == 0) return afterRing ? OrbRule::Unknown : OrbRule::Yes;
+        if (yes > 0 && no == 0) return afterRing ? OrbRule::Unknown : OrbRule::Yes;
+        return OrbRule::Unknown;
+    }
+
+    OrbRule Calibration::tapEntryRule(int gap) const {
+        if (gap <= m_tapMaxHit) return OrbRule::Yes;
+        if (gap >= m_tapMinMiss) return OrbRule::No;
+        // Without evidence a released tap is treated as a miss. If the game does buffer taps, a delay
+        // that lands the press inside the orb fires it too, so this guess can't cause a worse outcome.
+        if (m_tapMaxHit < 0) return OrbRule::No;
+        return OrbRule::Unknown;
+    }
+
+    std::string Calibration::orbSummary() const {
+        std::string out;
+        for (int type : { 11, 12, 35, 13, 29, 32 }) {
+            bool any = false;
+            for (auto const& [key, st] : m_orbImpulse) {
+                if (((key >> 8) & 0xff) == static_cast<uint32_t>(type) && st.trusted(2, 0.04, 0.05)) any = true;
+            }
+            if (any) {
+                if (!out.empty()) out += ", ";
+                out += orbName(type);
+            }
+        }
+        return out.empty() ? "no orbs learned yet" : "orbs: " + out;
+    }
+
     std::string Calibration::summary() const {
         std::string out;
         for (auto mode : { Mode::Cube, Mode::Ship, Mode::Ball, Mode::Ufo, Mode::Wave, Mode::Swing }) {
@@ -310,7 +418,7 @@ namespace sp {
             if (!out.empty()) out += "  ";
             out += fmt::format("{}{}", modeName(mode), any ? ":ok" : ":--");
         }
-        return out;
+        return out + "  |  " + this->orbSummary();
     }
 
     // ---------------------------------------------------------------- ghost
@@ -348,14 +456,79 @@ namespace sp {
         bool launched = false; // the press has taken the player off the ground
         int landedAt = 0;
 
+        // Orb bookkeeping, mirroring the game's per-press rules.
+        bool ringSincePress = plan.ringSincePress0;
+        std::vector<int> enteredAt(m_objects.size(), -1);
+        std::vector<char> firedThisPress(m_objects.size(), 0);
+
         for (int s = 1; s <= horizon; ++s) {
             bool const pressNow = plan.pressAt == s;
             if (pressNow) holding = true;
             if (plan.releaseAt == s) holding = false;
 
-            // ---- what the input does this step
+            if (pressNow) {
+                ringSincePress = false;
+                std::fill(firedThisPress.begin(), firedThisPress.end(), 0);
+            }
+
+            // ---- orbs the ghost is touching at the start of this tick
             bool impulseStep = false;
-            switch (mode) {
+            {
+                Box touch = Box::around(static_cast<float>(x) + m_start.offX, static_cast<float>(y) + m_start.offY, hw, hh);
+                for (size_t i = 0; i < m_objects.size(); ++i) {
+                    auto const& obj = m_objects[i];
+                    if (obj.kind != ObjKind::Orb) continue;
+                    Box ob = Box::of(obj.rect);
+                    if (!touch.overlaps(ob)) {
+                        enteredAt[i] = -1;
+                        if (pressNow && !impulseStep && !firedThisPress[i] && !obj.used && touch.overlaps(ob.shrunk(-kOrbEdge))) {
+                            return unsure(s, "click right at the edge of an orb");
+                        }
+                        continue;
+                    }
+                    if (enteredAt[i] < 0) enteredAt[i] = s;
+                    if (impulseStep || firedThisPress[i]) continue;
+
+                    OrbRule fire = OrbRule::No;
+                    if (pressNow) {
+                        fire = OrbRule::Yes;
+                    }
+                    else if (holding) {
+                        // Already inside when the ghost started: the real game would have fired it by now.
+                        if (enteredAt[i] == 1 && s == 1 && plan.pressAt != 1) {
+                            fire = obj.used ? OrbRule::No : OrbRule::Unknown;
+                        }
+                        else {
+                            fire = m_cal.holdEntryRule(ringSincePress);
+                        }
+                    }
+                    else if (plan.releaseAt > 0 && plan.releaseAt < s && plan.pressAt > 0 && enteredAt[i] == s) {
+                        fire = m_cal.tapEntryRule(s - plan.releaseAt);
+                    }
+
+                    if (fire == OrbRule::No) continue;
+                    if (fire == OrbRule::Unknown) return unsure(s, "orb timing not learned yet");
+                    if (pressNow && !touch.overlaps(ob.shrunk(kOrbEdge))) {
+                        return unsure(s, "click right at the edge of an orb");
+                    }
+                    if (obj.used) return unsure(s, "orb was already used this attempt");
+                    if (mode == Mode::Wave) return unsure(s, "orb as wave");
+
+                    auto imp = m_cal.orbImpulse(obj.orbType, mode, mini, upside);
+                    auto flips = m_cal.orbFlips(obj.orbType, mode, mini, upside);
+                    if (!imp || !flips) return unsure(s, "this orb not learned yet");
+                    if (*flips) upside = !upside;
+                    v = *imp;
+                    onGround = false;
+                    impulseStep = true;
+                    firedThisPress[i] = 1;
+                    ringSincePress = true;
+                    res.orbHit = true;
+                }
+            }
+
+            // ---- what the input does this step (an orb takes priority over the normal action)
+            switch (impulseStep ? Mode::Count : mode) {
                 case Mode::Cube:
                     // Holding on the ground jumps, whether the press is new or still held from before.
                     if (holding && onGround) {
@@ -530,9 +703,11 @@ namespace sp {
                         break;
                     case ObjKind::Special:
                         if (body.overlaps({ box.minX - 2.f, box.minY - 2.f, box.maxX + 2.f, box.maxY + 2.f })) {
-                            return unsure(s, "reached a portal / orb / pad");
+                            return unsure(s, "reached a portal / pad / special orb");
                         }
                         break;
+                    case ObjKind::Orb:
+                        break; // handled at the start of each tick
                 }
             }
 

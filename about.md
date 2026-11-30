@@ -8,6 +8,7 @@ Fixes **early clicks**. When you press (or, in ship and wave, release) a moment 
 - The ghost learns the game's physics by **watching you play**. For the first few jumps in each gamemode it only watches; after that it starts helping.
 - For each press it compares "now" against every later tick up to the stage's limit. It only delays an input if the original timing dies, the later one survives, **and one tick later than that also survives**.
 - Inputs are only ever delayed. They are never moved earlier, invented, or dropped.
+- **Orbs** (yellow, pink, red, blue, green, black): the ghost learns what each orb does the first few times you use it. After that it can move an early click onto an orb you would have missed.
 
 ## Controls
 
@@ -29,4 +30,4 @@ Both keys can be rebound in the mod settings.
 
 ## Not covered
 
-Robot, spider, platformer, dual mode, player 2 and rotated gameplay are passed through untouched. The ghost also stops trusting itself at portals, orbs, pads, speed changers and slopes, so it won't step in when one of those comes first.
+Robot, spider, platformer, dual mode, player 2 and rotated gameplay are passed through untouched. The ghost also stops trusting itself at portals, pads, speed changers, slopes, and dash, spider and teleport orbs, so it won't step in when one of those comes first.

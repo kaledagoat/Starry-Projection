@@ -29,6 +29,15 @@ namespace sp {
                 case GameObjectType::Slope:
                     return ObjKind::Slope;
 
+                // Orbs whose effect the ghost learns by watching the player use them.
+                case GameObjectType::YellowJumpRing:
+                case GameObjectType::PinkJumpRing:
+                case GameObjectType::GravityRing:
+                case GameObjectType::GreenRing:
+                case GameObjectType::DropRing:
+                case GameObjectType::RedJumpRing:
+                    return ObjKind::Orb;
+
                 case GameObjectType::InverseGravityPortal:
                 case GameObjectType::NormalGravityPortal:
                 case GameObjectType::ShipPortal:
@@ -36,9 +45,6 @@ namespace sp {
                 case GameObjectType::YellowJumpPad:
                 case GameObjectType::PinkJumpPad:
                 case GameObjectType::GravityPad:
-                case GameObjectType::YellowJumpRing:
-                case GameObjectType::PinkJumpRing:
-                case GameObjectType::GravityRing:
                 case GameObjectType::InverseMirrorPortal:
                 case GameObjectType::NormalMirrorPortal:
                 case GameObjectType::BallPortal:
@@ -50,11 +56,8 @@ namespace sp {
                 case GameObjectType::WavePortal:
                 case GameObjectType::RobotPortal:
                 case GameObjectType::TeleportPortal:
-                case GameObjectType::GreenRing:
-                case GameObjectType::DropRing:
                 case GameObjectType::SpiderPortal:
                 case GameObjectType::RedJumpPad:
-                case GameObjectType::RedJumpRing:
                 case GameObjectType::CustomRing:
                 case GameObjectType::DashRing:
                 case GameObjectType::GravityDashRing:
@@ -91,6 +94,8 @@ namespace sp {
             live.centerY = rect.getMidY();
             live.kind = kind;
             live.objectID = obj->m_objectID;
+            live.uid = obj->m_uniqueID;
+            if (kind == ObjKind::Orb) live.orbType = static_cast<uint8_t>(obj->m_objectType);
             if (kind == ObjKind::Hazard && obj->m_objectRadius > 0.f) {
                 // Circular hitboxes scale with the object.
                 live.radius = obj->m_objectRadius * std::max(std::fabs(obj->getScaleX()), std::fabs(obj->getScaleY()));
@@ -150,7 +155,7 @@ namespace sp {
         this->clear();
         if (!layer || !layer->m_objects) return;
 
-        size_t solids = 0, hazards = 0, unmodelled = 0;
+        size_t solids = 0, hazards = 0, orbs = 0, unmodelled = 0;
         for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
             auto kind = classify(obj);
             if (!kind) continue;
@@ -161,6 +166,7 @@ namespace sp {
             switch (*kind) {
                 case ObjKind::Solid: ++solids; break;
                 case ObjKind::Hazard: ++hazards; break;
+                case ObjKind::Orb: ++orbs; break;
                 default: ++unmodelled; break;
             }
 
@@ -181,8 +187,8 @@ namespace sp {
         this->refreshDynamic();
 
         logInfo(
-            "Level indexed: {} blocks, {} hazards, {} portals/orbs/slopes ({} can move)",
-            solids, hazards, unmodelled, m_dynamic.size()
+            "Level indexed: {} blocks, {} hazards, {} orbs, {} portals/pads/slopes ({} can move)",
+            solids, hazards, orbs, unmodelled, m_dynamic.size()
         );
     }
 
