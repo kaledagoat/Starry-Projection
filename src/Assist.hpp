@@ -132,6 +132,13 @@ namespace sp {
         int m_lastPressLogStep = -1000;
         std::string m_lastPressVerdict;
 
+        // detector counters for the report
+        int m_latencyMatched = 0;
+        int m_latencyExpired = 0;
+        int m_orbFiresSeen = 0;
+        int m_orbFiresDirty = 0;
+        int m_orbFiresAmbiguous = 0;
+
         std::vector<LiveObject> m_scratch;
 
         // orbs, as the real player experiences them

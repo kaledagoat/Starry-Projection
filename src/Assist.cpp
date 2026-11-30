@@ -244,7 +244,7 @@ namespace sp {
         if (!World::get().ready()) { why = "level not indexed yet"; return false; }
         if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
         // The game's own physics handles slopes; the learned ghost doesn't.
-        uint8_t blocking = gamePhysics ? (snap.unpredictableWhy & ~uint8_t(2 | 4)) : snap.unpredictableWhy;
+        uint8_t blocking = gamePhysics ? (snap.unpredictableWhy & ~uint8_t(2 | 4 | 16)) : (snap.unpredictableWhy & ~uint8_t(16));
         if (blocking) {
             why.clear();
             char const* names[6] = { "dashing", "on a slope", "just left a slope", "pushed by a force", "accelerating flag", "teleported" };
@@ -593,9 +593,11 @@ namespace sp {
                 int late = step - m_expectEffectStep;
                 bool kicked = std::fabs(cur.v - prev.v) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0;
                 if (late > 3) {
+                    ++m_latencyExpired;
                     m_expectEffectStep = -1;
                 }
                 else if (late >= 0 && kicked) {
+                    ++m_latencyMatched;
                     if (m_expectInjected) {
                         m_injectLatencies.push_back(late);
                         if (m_injectLatencies.size() > 9) m_injectLatencies.erase(m_injectLatencies.begin());
@@ -662,8 +664,11 @@ namespace sp {
                 ++candidates;
             }
             if (candidates == 1) {
+                // Only a dash, a force field or a teleport makes the velocity unrelated to the orb.
                 bool clean = prev.mode == cur.mode && prev.mini == cur.mini && !cur.touchedPadOrPortal &&
-                    !cur.unpredictable && isModelled(cur.mode) && cur.mode != Mode::Wave;
+                    !(cur.unpredictableWhy & (1 | 8 | 32)) && isModelled(cur.mode) && cur.mode != Mode::Wave;
+                ++m_orbFiresSeen;
+                if (!clean) ++m_orbFiresDirty;
                 if (clean) {
                     cal.observeOrb(fired->orbType, cur.mode, cur.mini, prev.upside, cur.v, prev.upside != cur.upside);
                 }
@@ -680,6 +685,7 @@ namespace sp {
                 m_usedOrbs.insert(fired->uid);
             }
             else {
+                ++m_orbFiresAmbiguous;
                 // Can't tell which one fired; don't learn from it, and don't trust any of them later.
                 for (auto obj : touching) m_usedOrbs.insert(obj->uid);
             }
@@ -718,12 +724,14 @@ namespace sp {
         auto const& cal = Calibration::get();
         return fmt::format(
             "Ticks\n  observed {} (moving {}, still {}), tick length {:.6f}, x speed {:.2f}/unit\n"
-            "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n",
+            "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n"
+            "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {}, ambiguous {})\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),
             m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level"),
             TrajectoryGhost::get().describe(),
-            Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)"
+            Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)",
+            m_latencyMatched, m_latencyExpired, m_orbFiresSeen, m_orbFiresDirty, m_orbFiresAmbiguous
         );
     }
 

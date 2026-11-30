@@ -196,6 +196,15 @@ namespace sp {
 
         // ---- impulses: what a press does to the velocity
         bool pressRecent = (step - m_lastPressStep) <= 3;
+        // Count possible jumps whatever happens to them, so the report can show which check rejects them.
+        if ((cur.mode == Mode::Cube || cur.mode == Mode::Robot) && sameShape && prev.upside == cur.upside) {
+            bool groundedNow = prev.onGround || cur.onGround || (step - m_lastGroundedStep) <= 2;
+            if (groundedNow && std::fabs(dv) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0) {
+                ++m_jumpSeen;
+                if (!clean) ++m_jumpDirty;
+                else if (!pressRecent && !input.holding) ++m_jumpNoPress;
+            }
+        }
         auto noteImpulseMove = [&](bool upsideBefore) {
             if (std::fabs(dv) < 2.0) return;
             m_impulseMoves.push_back({ dy / dt, prev.v, cur.v, upsideBefore });
@@ -558,6 +567,7 @@ namespace sp {
             m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1], m_tapMaxHit, m_tapMinMiss >= (1 << 20) ? -1 : m_tapMinMiss
         );
         out += fmt::format("  press latency: {} (from {} samples)\n", this->pressLatency(), m_latencies.size());
+        out += fmt::format("  jump-like speed-ups seen: {} (rejected: {} touching something, {} with no press)\n", m_jumpSeen, m_jumpDirty, m_jumpNoPress);
         return out;
     }
 

@@ -1,3 +1,8 @@
+# v1.5.0
+- The game's "accelerating" flag no longer blocks predictions or learning. It turns on during ordinary jumps and orb boosts, which blocked a whole level and kept jumps and orb effects from being learned
+- Orb effects are learned unless a dash, force field or teleport is involved
+- The learning report counts jump and orb detections, and why any were rejected
+
 # v1.4.0
 - New: the ghost now runs on the game's own physics, using a hidden copy of the player (the technique show-trajectory tools use). It is exact for every gamemode (robot and spider included), slopes and rotated hitboxes, and needs no learning before it can help
 - The copy only collides with blocks, spikes, saws and slopes; triggers, event triggers, orbs, pads, portals, coins, jump counters, effects and trails are muted for it, and its deaths never reach the real game

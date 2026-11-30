@@ -174,6 +174,10 @@ namespace sp {
         int m_lastInputStep = -100;
         int m_lastPressStep = -100;
         int m_lastGroundedStep = -100;
+        // why jump samples were or weren't taken (report only)
+        int m_jumpSeen = 0;
+        int m_jumpDirty = 0;
+        int m_jumpNoPress = 0;
         std::unordered_map<uint32_t, bool> m_announced;
 
         uint32_t orbKey(int orbType, Mode mode, bool mini, bool upside) const;

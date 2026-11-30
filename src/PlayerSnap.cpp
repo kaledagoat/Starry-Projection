@@ -52,10 +52,12 @@ namespace sp {
         s.locked = p->m_isLocked || p->m_controlsDisabled || p->m_inputsLocked;
         s.disturbed = p->m_touchedRing || p->m_touchedCustomRing || p->m_touchedGravityPortal ||
             p->m_touchedPad || p->m_isDashing || p->m_isOnSlope || p->m_wasOnSlope ||
-            p->m_affectedByForces || p->m_isAccelerating || p->m_wasTeleported || p->m_usedRingThisStep;
+            p->m_affectedByForces || p->m_wasTeleported || p->m_usedRingThisStep;
         s.unpredictableWhy = (p->m_isDashing ? 1 : 0) | (p->m_isOnSlope ? 2 : 0) | (p->m_wasOnSlope ? 4 : 0) |
             (p->m_affectedByForces ? 8 : 0) | (p->m_isAccelerating ? 16 : 0) | (p->m_wasTeleported ? 32 : 0);
-        s.unpredictable = s.unpredictableWhy != 0;
+        // Bit 16 (m_isAccelerating) is kept for the report but never blocks anything: in the game it turns on
+        // during ordinary jumps and orb boosts.
+        s.unpredictable = (s.unpredictableWhy & ~16) != 0;
         s.usedRing = p->m_usedRingThisStep;
         s.touchedPadOrPortal = p->m_touchedPad || p->m_touchedGravityPortal || p->m_touchedCustomRing;
         s.valid = true;
