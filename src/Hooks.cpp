@@ -1,4 +1,5 @@
 #include "Assist.hpp"
+#include "TrajectoryGhost.hpp"
 
 #include <Geode/binding/PlayerObject.hpp>
 
@@ -27,7 +28,13 @@ class $modify(SPBaseGameLayer, GJBaseGameLayer) {
 };
 
 class $modify(SPPlayLayer, PlayLayer) {
+    static void onModify(auto& self) {
+        // Run before anything else (noclip mods included) so the hidden copy's deaths are always caught.
+        (void)self.setHookPriority("PlayLayer::destroyPlayer", Priority::VeryEarly);
+    }
+
     bool init(GJGameLevel* level, bool dontCreateObjects) {
+        sp::TrajectoryGhost::get().detach();
         sp::Assist::get().onLevelInit();
         return PlayLayer::init(level, dontCreateObjects);
     }
@@ -35,6 +42,7 @@ class $modify(SPPlayLayer, PlayLayer) {
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
         sp::Assist::get().onLevelReady(this);
+        sp::TrajectoryGhost::get().attach(this);
     }
 
     void resetLevel() {
@@ -43,6 +51,11 @@ class $modify(SPPlayLayer, PlayLayer) {
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
+        auto& ghost = sp::TrajectoryGhost::get();
+        if (ghost.isGhost(player)) {
+            if (sp::TrajectoryGhost::simulating()) ghost.noteGhostDeath(object);
+            return;
+        }
         bool wasDead = player && player->m_isDead;
         PlayLayer::destroyPlayer(player, object);
         if (player && player->m_isDead && !wasDead) {
@@ -52,6 +65,7 @@ class $modify(SPPlayLayer, PlayLayer) {
 
     void onQuit() {
         sp::Assist::get().onLevelExit();
+        sp::TrajectoryGhost::get().detach();
         PlayLayer::onQuit();
     }
 };

@@ -2,12 +2,14 @@
 #include "CalibrationStore.hpp"
 #include "Log.hpp"
 #include "Stages.hpp"
+#include "TrajectoryGhost.hpp"
 #include "World.hpp"
 
 #include <Geode/binding/GJBaseGameLayer.hpp>
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/binding/PlayLayer.hpp>
 #include <Geode/binding/PlayerObject.hpp>
+#include <Geode/loader/Mod.hpp>
 #include <Geode/utils/casts.hpp>
 
 #include <algorithm>
@@ -21,6 +23,8 @@ namespace sp {
         constexpr size_t kMaxQueue = 16;
         constexpr float kNormalFloor = 90.f;
         constexpr float kMinClearance = 2.f;
+        // Most game-physics ticks one decision may spend (a normal press costs ~110).
+        constexpr int kTickBudget = 6000;
 
         int median(std::vector<int> values, int fallback) {
             if (values.empty()) return fallback;
@@ -225,20 +229,27 @@ namespace sp {
         return b;
     }
 
-    bool Assist::canPredict(GJBaseGameLayer* layer, PlayerSnap const& snap, std::string& why) const {
+    bool Assist::useGamePhysics(GJBaseGameLayer* layer) const {
+        if (!Mod::get()->getSettingValue<bool>("game-physics-ghost")) return false;
+        return TrajectoryGhost::get().ready(typeinfo_cast<PlayLayer*>(layer));
+    }
+
+    bool Assist::canPredict(GJBaseGameLayer* layer, PlayerSnap const& snap, bool gamePhysics, std::string& why) const {
         if (!snap.valid || snap.dead) { why = "player not active"; return false; }
         if (layer->m_gameState.m_isDualMode) { why = "dual mode"; return false; }
         if (snap.platformer || layer->m_isPlatformer) { why = "platformer"; return false; }
         if (snap.sideways) { why = "rotated gameplay"; return false; }
         if (snap.locked) { why = "controls locked"; return false; }
-        if (!isModelled(snap.mode)) { why = fmt::format("{} is not modelled", modeName(snap.mode)); return false; }
+        if (!gamePhysics && !isModelled(snap.mode)) { why = fmt::format("{} is not modelled", modeName(snap.mode)); return false; }
         if (!World::get().ready()) { why = "level not indexed yet"; return false; }
         if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
-        if (snap.unpredictable) {
+        // The game's own physics handles slopes; the learned ghost doesn't.
+        uint8_t blocking = gamePhysics ? (snap.unpredictableWhy & ~uint8_t(2 | 4)) : snap.unpredictableWhy;
+        if (blocking) {
             why.clear();
             char const* names[6] = { "dashing", "on a slope", "just left a slope", "pushed by a force", "accelerating flag", "teleported" };
             for (int i = 0; i < 6; ++i) {
-                if (snap.unpredictableWhy & (1 << i)) why += (why.empty() ? "" : " + ") + std::string(names[i]);
+                if (blocking & (1 << i)) why += (why.empty() ? "" : " + ") + std::string(names[i]);
             }
             return false;
         }
@@ -247,7 +258,7 @@ namespace sp {
 
     // ------------------------------------------------------------------ decision
 
-    Assist::Choice Assist::decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down) {
+    Assist::Choice Assist::decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down, bool gamePhysics) {
         Choice choice;
         auto const& stage = kStages[currentStage()];
         int const maxDelay = stage.maxDelay;
@@ -264,7 +275,20 @@ namespace sp {
             if (obj.kind == ObjKind::Orb) obj.used = m_usedOrbs.contains(obj.uid);
         }
 
-        Ghost ghost(snap, m_scratch, this->currentBounds(), Calibration::get(), m_dt, m_xSpeed);
+        Ghost learned(snap, m_scratch, this->currentBounds(), Calibration::get(), m_dt, m_xSpeed);
+        auto& trajectory = TrajectoryGhost::get();
+        int const ticksAtStart = trajectory.ticksSimulated();
+        auto overBudget = [&] { return gamePhysics && trajectory.ticksSimulated() - ticksAtStart > kTickBudget; };
+        struct {
+            Ghost& learned;
+            TrajectoryGhost& trajectory;
+            PlayerObject* real;
+            std::vector<LiveObject> const& objects;
+            bool game;
+            SimResult run(InputPlan const& plan, int h) {
+                return game ? trajectory.run(real, plan, h, objects, Calibration::get()) : learned.run(plan, h);
+            }
+        } ghost { learned, trajectory, layer->m_player1, m_scratch, gamePhysics };
         bool const holding0 = m_heldCount > 0;
 
         auto planFor = [&](int delay) {
@@ -302,7 +326,7 @@ namespace sp {
         // The input as-is leads to a death. Try the same input a little later.
         std::vector<SimResult> later(maxDelay + 2);
         bool anyOrb = false;
-        for (int d = 1; d <= maxDelay + 1; ++d) {
+        for (int d = 1; d <= maxDelay + 1 && !overBudget(); ++d) {
             later[d] = ghost.run(planFor(d), horizon + d);
             anyOrb = anyOrb || later[d].orbHit;
         }
@@ -342,7 +366,7 @@ namespace sp {
             // late click (or a spot where the same input can't work at any timing).
             int const extended = std::min(std::max(maxDelay * 3, maxDelay + 10), 40);
             later.resize(extended + 2);
-            for (int d = maxDelay + 2; d <= extended + 1; ++d) {
+            for (int d = maxDelay + 2; d <= extended + 1 && !overBudget(); ++d) {
                 later[d] = ghost.run(planFor(d), horizon + d);
             }
             int needed = 0;
@@ -417,14 +441,17 @@ namespace sp {
 
         int const stage = currentStage();
         std::string why;
-        bool const predictable = stage > 0 && this->canPredict(layer, snap, why) && (down || releaseMatters(snap.mode));
+        bool const gamePhysics = this->useGamePhysics(layer);
+        bool const releaseCounts = releaseMatters(snap.mode) || (gamePhysics && snap.mode == Mode::Robot);
+        bool const predictable = stage > 0 && this->canPredict(layer, snap, gamePhysics, why) && (down || releaseCounts);
 
         int delay = 0;
         std::string verdict;
         if (stage == 0) verdict = "passed (assist off)";
         else if (!predictable) verdict = fmt::format("passed: {}", why.empty() ? "not predicting" : why);
         if (predictable) {
-            auto choice = this->decide(layer, snap, down);
+            auto choice = this->decide(layer, snap, down, gamePhysics);
+            choice.note += gamePhysics ? " [game physics]" : " [learned physics]";
             delay = choice.delay;
             verdict = delay > 0 ? fmt::format("fixed: {}", choice.note) : fmt::format("passed: {}", choice.note);
             if (delay > 0) {
@@ -691,10 +718,12 @@ namespace sp {
         auto const& cal = Calibration::get();
         return fmt::format(
             "Ticks\n  observed {} (moving {}, still {}), tick length {:.6f}, x speed {:.2f}/unit\n"
-            "  press latency {} / injected {} ({} samples), current mode {}\n",
+            "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),
-            m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level")
+            m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level"),
+            TrajectoryGhost::get().describe(),
+            Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)"
         );
     }
 

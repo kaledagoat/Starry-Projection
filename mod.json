@@ -8,7 +8,7 @@
 	},
 	"id": "starryprojection-dev.starryprojection",
 	"name": "StarryProjection",
-	"version": "v1.3.0",
+	"version": "v1.4.0",
 	"developer": "StarryProjection Dev",
 	"description": "Fixes early clicks by delaying an input a few ticks, but only when a hidden ghost of the player proves the later timing survives.",
 	"tags": ["gameplay", "utility", "cheat"],
@@ -49,6 +49,12 @@
 			"type": "bool",
 			"name": "Resume when the panel closes",
 			"description": "Only resumes if the panel was the thing that paused the game.",
+			"default": true
+		},
+		"game-physics-ghost": {
+			"type": "bool",
+			"name": "Use game physics for the ghost",
+			"description": "Predicts with a hidden copy of the player run by the game's own physics, like show-trajectory tools: exact for every gamemode and slopes. Turn off to use only the learned ghost.",
 			"default": true
 		},
 		"stage-toast": {

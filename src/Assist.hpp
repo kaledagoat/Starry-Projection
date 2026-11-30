@@ -59,8 +59,9 @@ namespace sp {
         };
 
         bool layerIsLive(GJBaseGameLayer* layer) const;
-        bool canPredict(GJBaseGameLayer* layer, PlayerSnap const& snap, std::string& why) const;
-        Choice decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down);
+        bool canPredict(GJBaseGameLayer* layer, PlayerSnap const& snap, bool gamePhysics, std::string& why) const;
+        bool useGamePhysics(GJBaseGameLayer* layer) const;
+        Choice decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down, bool gamePhysics);
         void deliver(GJBaseGameLayer* layer, Pending const& p);
         int holdEstimate(Mode mode) const;
         void noteHold(Mode mode, int ticks);

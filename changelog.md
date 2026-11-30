@@ -1,3 +1,11 @@
+# v1.4.0
+- New: the ghost now runs on the game's own physics, using a hidden copy of the player (the technique show-trajectory tools use). It is exact for every gamemode (robot and spider included), slopes and rotated hitboxes, and needs no learning before it can help
+- The copy only collides with blocks, spikes, saws and slopes; triggers, event triggers, orbs, pads, portals, coins, jump counters, effects and trails are muted for it, and its deaths never reach the real game
+- Orbs still use what was learned from your own orb uses; portals and pads still make the ghost hold back
+- Robot releases can now be delayed too (a release too early cuts the jump short)
+- Setting "Use game physics for the ghost" (on by default) switches back to the learned ghost if anything looks wrong
+- Copy Log shows whether the game-physics ghost is active
+
 # v1.3.0
 - Fixed: jumps were never learned in the real game (the speed changes one snapshot before the game clears its "on ground" flag). Jumps are now detected by the sudden speed change near the ground
 - Snapshots are taken at the start of each game tick, the same point a prediction starts from, so what the ghost learns lines up exactly with how it predicts
