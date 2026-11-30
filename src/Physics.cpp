@@ -355,10 +355,12 @@ namespace sp {
     }
 
     int Calibration::pressLatency() const {
-        if (m_latencies.size() < 3) return 0;
+        // Only trusted once it is consistent: at least 5 samples, all within one tick of each other.
+        if (m_latencies.size() < 5) return 0;
         auto sorted = m_latencies;
         std::sort(sorted.begin(), sorted.end());
-        return std::clamp(sorted[sorted.size() / 2], 0, 3);
+        if (sorted.back() - sorted.front() > 1) return 0;
+        return std::clamp(sorted[sorted.size() / 2], 0, 8);
     }
 
     void Calibration::notePressEffect(int latency) {
@@ -566,7 +568,9 @@ namespace sp {
             "  hold into orb: fired {} / not {}; after another orb: fired {} / not {}; tap buffer: hit<={} miss>={}\n",
             m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1], m_tapMaxHit, m_tapMinMiss >= (1 << 20) ? -1 : m_tapMinMiss
         );
-        out += fmt::format("  press latency: {} (from {} samples)\n", this->pressLatency(), m_latencies.size());
+        std::string lat;
+        for (int l : m_latencies) lat += fmt::format(" {}", l);
+        out += fmt::format("  press latency: {} (samples:{})\n", this->pressLatency(), lat.empty() ? " none" : lat);
         out += fmt::format("  jump-like speed-ups seen: {} (rejected: {} touching something, {} with no press)\n", m_jumpSeen, m_jumpDirty, m_jumpNoPress);
         return out;
     }

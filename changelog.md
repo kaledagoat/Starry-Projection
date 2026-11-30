@@ -1,3 +1,8 @@
+# v1.6.0
+- A delayed jump must now land and settle safely within what the ghost can see. A delay that only stays alive until the ghost stops at a portal or pad no longer counts as a fix (in the last log these just moved the death past a ball-to-cube portal)
+- Orb firings are matched to the orb with a small margin, picking the nearest one when two are close, so orbs get learned from far more of your uses
+- How long the game takes to apply a click is measured over a wider window, and used only once the measurements agree
+
 # v1.5.0
 - The game's "accelerating" flag no longer blocks predictions or learning. It turns on during ordinary jumps and orb boosts, which blocked a whole level and kept jumps and orb effects from being learned
 - Orb effects are learned unless a dash, force field or teleport is involved

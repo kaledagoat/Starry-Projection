@@ -335,10 +335,15 @@ namespace sp {
             return choice;
         }
         int const need = std::max(now.deathStep + 6, 12);
+        // A ghost that stopped at a portal, pad or anything else it can't follow can't vouch for what comes
+        // after, so for jumps a delay has to land and settle safely within sight. (Moving the death past a
+        // portal is not a fix.) In steered modes the player keeps steering anyway, so there it only has to
+        // have flown most of the lookahead.
+        bool const steered = isSteered(snap.mode) || !down;
         auto ok = [&](int d) {
             auto const& r = later[d];
             if (r.outcome == SimOutcome::Survived) return true;
-            return r.outcome == SimOutcome::Unsure && r.steps >= need;
+            return steered && r.outcome == SimOutcome::Unsure && r.steps >= std::max(need, horizon * 3 / 4);
         };
 
         int best = 0;
@@ -592,7 +597,7 @@ namespace sp {
             if (m_expectEffectStep >= 0) {
                 int late = step - m_expectEffectStep;
                 bool kicked = std::fabs(cur.v - prev.v) > 2.0 && std::fabs(cur.v) > std::fabs(prev.v) + 2.0;
-                if (late > 3) {
+                if (late > 12) {
                     ++m_latencyExpired;
                     m_expectEffectStep = -1;
                 }
@@ -631,10 +636,20 @@ namespace sp {
             return p.x - p.halfW < r.maxX && p.x + p.halfW > r.minX && p.y - p.halfH < r.maxY && p.y + p.halfH > r.minY;
         };
 
+        // The game's own touch area for orbs can be a little bigger than the object's box, so a firing is
+        // attributed with a small margin. Evidence that an orb did NOT fire still needs a deep overlap.
+        constexpr float kFireMargin = 8.f;
+        auto near = [&](PlayerSnap const& p, AABB const& r) {
+            AABB grown { r.minX - kFireMargin, r.minY - kFireMargin, r.maxX + kFireMargin, r.maxY + kFireMargin };
+            return overlaps(p, grown);
+        };
+
         std::vector<LiveObject const*> touching;
+        std::vector<LiveObject const*> nearby;
         std::unordered_set<int> touchingIds;
         for (auto const& obj : m_scratch) {
             if (obj.kind != ObjKind::Orb) continue;
+            if (near(cur, obj.rect) || near(prev, obj.rect)) nearby.push_back(&obj);
             if (!overlaps(cur, obj.rect) && !overlaps(prev, obj.rect)) continue;
             touching.push_back(&obj);
             touchingIds.insert(obj.uid);
@@ -649,21 +664,34 @@ namespace sp {
         // The game's "orb fired" flag may not line up with this snapshot, so a sudden velocity change or a
         // gravity flip while touching an unused orb counts as a firing too (landings excluded).
         bool touchingUnused = false;
-        for (auto obj : touching) touchingUnused = touchingUnused || !m_usedOrbs.contains(obj->uid);
+        for (auto obj : nearby) touchingUnused = touchingUnused || !m_usedOrbs.contains(obj->uid);
         double const dv = cur.v - prev.v;
         bool const landed = cur.onGround && std::fabs(cur.v) < 1.0;
         bool const kicked = (std::fabs(dv) > 2.0 && !landed) || prev.upside != cur.upside;
         bool const fired = cur.usedRing || (touchingUnused && kicked && !cur.touchedPadOrPortal);
 
         if (fired) {
+            // Which orb was it? Normally only one is close; if several are, take the nearest one, but only
+            // when it is clearly nearer than the next.
             LiveObject const* fired = nullptr;
+            double bestDist = 1e18, secondDist = 1e18;
             int candidates = 0;
-            for (auto obj : touching) {
+            for (auto obj : nearby) {
                 if (m_usedOrbs.contains(obj->uid)) continue;
-                fired = obj;
+                double cx = 0.5 * (obj->rect.minX + obj->rect.maxX), cy = 0.5 * (obj->rect.minY + obj->rect.maxY);
+                double d = std::hypot(cx - 0.5 * (prev.x + cur.x), cy - 0.5 * (prev.y + cur.y));
                 ++candidates;
+                if (d < bestDist) {
+                    secondDist = bestDist;
+                    bestDist = d;
+                    fired = obj;
+                }
+                else if (d < secondDist) {
+                    secondDist = d;
+                }
             }
-            if (candidates == 1) {
+            bool const clear = candidates == 1 || (candidates > 1 && bestDist < 0.6 * secondDist);
+            if (fired && clear) {
                 // Only a dash, a force field or a teleport makes the velocity unrelated to the orb.
                 bool clean = prev.mode == cur.mode && prev.mini == cur.mini && !cur.touchedPadOrPortal &&
                     !(cur.unpredictableWhy & (1 | 8 | 32)) && isModelled(cur.mode) && cur.mode != Mode::Wave;
@@ -674,11 +702,16 @@ namespace sp {
                 }
                 if (!freshPress) {
                     int entered = m_orbEnteredAt[fired->uid];
-                    if (holding && entered > m_lastPressReached) {
-                        cal.observeHoldEntry(m_ringSincePress, true);
-                    }
-                    else if (!holding && released && entered > m_lastReleaseReached) {
-                        cal.observeTapEntry(entered - m_lastReleaseReached, true);
+                    // Entry tick is only known for orbs actually overlapped; a firing seen through the margin alone
+                    // isn't used as timing evidence.
+                    if (auto it = m_orbEnteredAt.find(fired->uid); it != m_orbEnteredAt.end()) {
+                        int entered = it->second;
+                        if (holding && entered > m_lastPressReached) {
+                            cal.observeHoldEntry(m_ringSincePress, true);
+                        }
+                        else if (!holding && released && entered > m_lastReleaseReached) {
+                            cal.observeTapEntry(entered - m_lastReleaseReached, true);
+                        }
                     }
                 }
                 logDebug("{} fired as {} (v={:.2f})", orbName(fired->orbType), modeName(cur.mode), cur.v);
@@ -687,7 +720,7 @@ namespace sp {
             else {
                 ++m_orbFiresAmbiguous;
                 // Can't tell which one fired; don't learn from it, and don't trust any of them later.
-                for (auto obj : touching) m_usedOrbs.insert(obj->uid);
+                for (auto obj : nearby) m_usedOrbs.insert(obj->uid);
             }
             m_ringSincePress = true;
             return;
