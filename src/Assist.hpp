@@ -113,6 +113,9 @@ namespace sp {
         std::string m_lastFix;
         int m_lastDeclineStep = -1000;
         std::string m_lastDecline;
+        // What happened to the most recent press, for the death log line.
+        int m_lastPressLogStep = -1000;
+        std::string m_lastPressVerdict;
 
         std::vector<LiveObject> m_scratch;
 

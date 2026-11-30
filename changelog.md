@@ -1,3 +1,11 @@
+# v1.2.0
+- Learns physics in about two jumps instead of dozens: it keeps a window of recent measurements and lets the majority outvote odd readings
+- Works out the game's order of "move" and "gravity" inside a tick from what it sees, including on the tick a jump starts
+- Remembers learned physics between sessions (calibration.txt in the mod's save folder)
+- Fixed: the ghost could lose ground contact every other tick while standing still, making it misjudge jump timing
+- Bigger stage limits: Light 4, Balanced 8, Strong 12, Max 20 ticks
+- Every death line now says what happened to your last press; when no fix was safe, it says what delay would have been needed (or that none would help)
+
 # v1.1.0
 - Orb support: yellow, pink, red, blue, green and black orbs. The ghost learns what each orb does by watching you use it, then can move an early click onto an orb it would have missed
 - The ghost also learns whether holding (or tapping) into an orb fires it, and stays hands-off until it knows

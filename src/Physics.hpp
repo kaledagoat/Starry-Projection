@@ -50,15 +50,27 @@ namespace sp {
 
     PlayerSnap snapPlayer(PlayerObject* player);
 
-    // Running mean / variance (Welford).
-    struct Stat {
-        int n = 0;
-        double mean = 0.0;
-        double m2 = 0.0;
+    // A window of recent measurements. Its estimate is the mean of the samples that agree with the median,
+    // so one odd tick (a collision, a nudge the ghost didn't see) is simply outvoted instead of poisoning
+    // the result. Trusted once enough samples agree and they are most of the window.
+    struct Robust {
+        static constexpr size_t kWindow = 32;
+        std::vector<double> xs;
 
         void add(double x);
-        double sd() const;
-        bool trusted(int minSamples, double relTol, double absTol) const;
+        size_t size() const { return xs.size(); }
+        std::optional<double> estimate(size_t minAgree, double relTol, double absTol) const;
+        // Fraction of the window that agrees with the median (0 when empty).
+        double agreement(double relTol, double absTol) const;
+    };
+
+    // Which velocity the position change of a tick follows. Depends on where in the game's tick the
+    // snapshot is taken, so it is measured instead of assumed.
+    enum class VelocityUse : uint8_t { After = 0, Before = 1, Average = 2 };
+
+    struct YScale {
+        double c = 0.0;
+        VelocityUse use = VelocityUse::After;
     };
 
     // Orbs the ghost understands (the GameObjectType values of the game's ring objects).
@@ -94,7 +106,10 @@ namespace sp {
         std::optional<double> accel(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
         std::optional<double> terminal(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
         std::optional<double> impulse(Mode mode, bool mini, bool upside) const;
-        std::optional<double> yScale(bool upside) const;
+        std::optional<YScale> yScale(bool upside) const;
+        // On the tick a jump / orb / flip starts, how much of the new velocity shows up in that tick's movement
+        // (1 = all of it, 0 = none; the rest moves with the old velocity). Measured on real jumps.
+        std::optional<double> impulseMoveFraction() const;
         std::optional<double> waveSlope(bool mini) const;
         bool velocityInRange(Mode mode, bool mini, bool upside, double v) const;
 
@@ -120,25 +135,46 @@ namespace sp {
         bool ready(Mode mode, bool mini, bool upside) const;
         std::string describe(Mode mode, bool mini, bool upside) const;
         std::string summary() const;
+        // Everything that is ready, for the log ("Cube, mini Ship, yellow orb as Cube, ...").
+        std::string readyList() const;
+
+        // ---- persistence (plain text, so this file stays free of game / Geode dependencies)
+        std::string serialize() const;
+        // Returns false if the text isn't a calibration this version understands.
+        bool deserialize(std::string const& text);
+        // Something new was learned since the last save.
+        bool dirty() const { return m_dirty; }
+        void markSaved() { m_dirty = false; }
 
     private:
         uint32_t accelKey(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const;
         uint32_t shapeKey(Mode mode, bool mini, bool upside) const;
 
-        std::unordered_map<uint32_t, Stat> m_accel;
-        std::unordered_map<uint32_t, Stat> m_terminal;
-        std::unordered_map<uint32_t, Stat> m_impulse;
+        void announce(Mode mode, bool mini, bool upside);
+
+        std::unordered_map<uint32_t, Robust> m_accel;
+        std::unordered_map<uint32_t, Robust> m_terminal;
+        std::unordered_map<uint32_t, Robust> m_impulse;
         std::unordered_map<uint32_t, std::pair<double, double>> m_vRange;
-        Stat m_yScale[2];
-        Stat m_waveSlope[2];
+        Robust m_yScale[2][3]; // [upside][VelocityUse]
+        Robust m_waveSlope[2];
+        // Raw numbers from the tick each jump started on; turned into a fraction once the scale is known.
+        struct ImpulseMove {
+            double dyPerDt;
+            double vPrev;
+            double vCur;
+            bool upside;
+        };
+        std::vector<ImpulseMove> m_impulseMoves;
+        bool m_dirty = false;
         std::vector<int> m_latencies;
         int m_lastInputStep = -100;
         int m_lastPressStep = -100;
         std::unordered_map<uint32_t, bool> m_announced;
 
         uint32_t orbKey(int orbType, Mode mode, bool mini, bool upside) const;
-        std::unordered_map<uint32_t, Stat> m_orbImpulse;
-        std::unordered_map<uint32_t, Stat> m_orbFlip;
+        std::unordered_map<uint32_t, Robust> m_orbImpulse;
+        std::unordered_map<uint32_t, std::pair<int, int>> m_orbFlip; // (flipped, didn't)
         int m_holdYes[2] = { 0, 0 }; // [afterRing]
         int m_holdNo[2] = { 0, 0 };
         int m_tapMaxHit = -1;        // largest release-to-touch gap that still fired

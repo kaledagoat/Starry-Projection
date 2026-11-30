@@ -1,4 +1,5 @@
 #include "Assist.hpp"
+#include "CalibrationStore.hpp"
 #include "Log.hpp"
 #include "Stages.hpp"
 #include "World.hpp"
@@ -82,6 +83,7 @@ namespace sp {
 
     void Assist::onReset(PlayLayer* layer) {
         this->resetOrbState();
+        saveCalibration(false);
         // Presses the game never saw are dropped, along with their releases. Releases for presses the
         // game did see are kept and sent on the next tick so no button is left stuck down.
         std::deque<Pending> keep;
@@ -125,25 +127,24 @@ namespace sp {
                 case GameObjectType::AnimatedHazard: what = "a hazard"; break;
                 case GameObjectType::Solid:
                 case GameObjectType::Breakable: what = "a block"; break;
-                default: what = fmt::format("object {}", object->m_objectID); break;
+                default: what = fmt::format("object {} (type {})", object->m_objectID, static_cast<int>(object->m_objectType)); break;
             }
         }
         int sinceFix = m_step - m_lastFixStep;
+        int sincePress = m_step - m_lastPressLogStep;
+        std::string press = sincePress >= 0 && sincePress < 300
+            ? fmt::format("last press {}t earlier: {}", sincePress, m_lastPressVerdict)
+            : std::string("no press in the last 300t");
         if (sinceFix >= 0 && sinceFix < 90) {
-            logWarn(
-                "Died to {} as {} at x={:.0f}, {} ticks after a fix ({})",
-                what, modeName(snap.mode), snap.x, sinceFix, m_lastFix
-            );
-        }
-        else if (int sinceDecline = m_step - m_lastDeclineStep; sinceDecline >= 0 && sinceDecline < 240) {
-            logInfo("Died to {} as {} at x={:.0f}; {}", what, modeName(snap.mode), snap.x, m_lastDecline);
+            logWarn("Died to {} as {} at x={:.0f}, {} ticks after a fix ({})", what, modeName(snap.mode), snap.x, sinceFix, m_lastFix);
         }
         else {
-            logInfo("Died to {} as {} at x={:.0f}", what, modeName(snap.mode), snap.x);
+            logInfo("Died to {} as {} at x={:.0f}; {}", what, modeName(snap.mode), snap.x, press);
         }
     }
 
     void Assist::onLevelExit() {
+        saveCalibration(true);
         if (m_fixesTotal > 0) {
             logInfo("Left level. Fixes this session: {}", m_fixesTotal);
         }
@@ -231,7 +232,6 @@ namespace sp {
         if (!isModelled(snap.mode)) { why = fmt::format("{} is not modelled", modeName(snap.mode)); return false; }
         if (!World::get().ready()) { why = "level not indexed yet"; return false; }
         if (m_dt <= 0.0 || std::fabs(m_xSpeed) < 1e-6) { why = "speed not measured yet"; return false; }
-        if (m_tickPatternWarned) { why = "unexpected tick pattern"; return false; }
         if (snap.unpredictable) { why = "dashing / on a slope / pushed by a force"; return false; }
         return true;
     }
@@ -328,11 +328,23 @@ namespace sp {
         if (best == 0) {
             ++m_declined;
             m_lastDeclineStep = m_step;
-            m_lastDecline = fmt::format("ghost saw \"{}\" coming but no later timing within {}t was safe", now.reason, maxDelay);
-            choice.note = fmt::format(
-                "ghost sees \"{}\" in {}t, but no later {} within {}t is safe",
-                now.reason, now.deathStep, down ? "press" : "release", maxDelay
-            );
+
+            // For the log only: how late would it have needed to be? Tells a too-small stage apart from a
+            // late click (or a spot where the same input can't work at any timing).
+            int const extended = std::min(std::max(maxDelay * 3, maxDelay + 10), 40);
+            later.resize(extended + 2);
+            for (int d = maxDelay + 2; d <= extended + 1; ++d) {
+                later[d] = ghost.run(planFor(d), horizon + d);
+            }
+            int needed = 0;
+            for (int d = maxDelay + 1; d <= extended && !needed; ++d) {
+                if (ok(d) && ok(d + 1) && std::min(later[d].clearance, later[d + 1].clearance) >= kMinClearance) needed = d;
+            }
+            std::string hint = needed
+                ? fmt::format("a {}t delay would have worked, this stage allows {}t", needed, maxDelay)
+                : fmt::format("no delay up to {}t helps (late click, or this spot needs a different input)", extended);
+            m_lastDecline = fmt::format("ghost saw \"{}\" coming; {}", now.reason, hint);
+            choice.note = fmt::format("declined: ghost sees \"{}\" in {}t; {}", now.reason, now.deathStep, hint);
             logDebug("{} at x={:.0f}: {}", down ? "Press" : "Release", snap.x, choice.note);
             return choice;
         }
@@ -370,6 +382,8 @@ namespace sp {
             int due = std::max(naturalStep + shift, last.dueStep + 1);
             m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
             if (down) {
+                m_lastPressLogStep = m_step;
+                m_lastPressVerdict = "queued behind an input that was being delayed";
                 m_pressArrivalStep = naturalStep;
                 m_pressMode = m_last.mode;
             }
@@ -397,9 +411,13 @@ namespace sp {
         bool const predictable = stage > 0 && this->canPredict(layer, snap, why) && (down || releaseMatters(snap.mode));
 
         int delay = 0;
+        std::string verdict;
+        if (stage == 0) verdict = "passed (assist off)";
+        else if (!predictable) verdict = fmt::format("passed: {}", why.empty() ? "not predicting" : why);
         if (predictable) {
             auto choice = this->decide(layer, snap, down);
             delay = choice.delay;
+            verdict = delay > 0 ? fmt::format("fixed: {}", choice.note) : fmt::format("passed: {}", choice.note);
             if (delay > 0) {
                 ++m_fixesThisAttempt;
                 ++m_fixesTotal;
@@ -413,6 +431,10 @@ namespace sp {
         }
         else if (stage > 0 && !why.empty() && down) {
             logDebug("Press passed through: {}", why);
+        }
+        if (down) {
+            m_lastPressLogStep = m_step;
+            m_lastPressVerdict = std::move(verdict);
         }
 
         if (delay <= 0) {
@@ -501,7 +523,7 @@ namespace sp {
             }
             if (!m_tickPatternWarned && m_moveSteps + m_idleSteps > 600 && m_idleSteps * 10 > m_moveSteps + m_idleSteps) {
                 m_tickPatternWarned = true;
-                logWarn("The player sat still on {}% of ticks; assist paused for this session", m_idleSteps * 100 / (m_moveSteps + m_idleSteps));
+                logWarn("The player sat still on {}% of ticks (only reported once)", m_idleSteps * 100 / (m_moveSteps + m_idleSteps));
             }
 
             // Did a cube press show up as a jump yet?

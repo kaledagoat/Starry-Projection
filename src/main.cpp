@@ -1,3 +1,4 @@
+#include "CalibrationStore.hpp"
 #include "FloatingButton.hpp"
 #include "Log.hpp"
 #include "Panel.hpp"
@@ -54,6 +55,7 @@ $on_mod(Loaded) {
         Mod::get()->getVersion().toVString(), GEODE_PLATFORM_NAME,
         sp::currentStage(), sp::kStages[sp::currentStage()].name
     );
+    sp::loadCalibration();
 
     listenForSettingChanges<bool>("show-sp-button", [](bool) {
         sp::FloatingButton::refreshVisibility();
@@ -80,6 +82,10 @@ $on_game(Loaded) {
         if (down && !repeat) sp::Panel::toggle();
     });
     sp::FloatingButton::install();
+}
+
+$on_game(Exiting) {
+    sp::saveCalibration(true);
 }
 
 $on_game(TexturesLoaded) {

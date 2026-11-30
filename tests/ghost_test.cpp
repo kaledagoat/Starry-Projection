@@ -57,10 +57,10 @@ int main() {
     auto j = cal.impulse(Mode::Cube, false, false);
     auto c = cal.yScale(false);
     std::printf("learned: gravity=%.3f (true %.3f) jump=%.4f (true %.4f) C=%.3f\n",
-        fall ? *fall : 0.0, -G, j ? *j : 0.0, JUMP, c ? *c : 0.0);
+        fall ? *fall : 0.0, -G, j ? *j : 0.0, JUMP, c ? c->c : 0.0);
     expect(fall && std::abs(*fall + G) < 0.01 * G, "gravity learned within 1%");
     expect(j && std::abs(*j - JUMP) < 0.01, "jump impulse learned");
-    expect(c && std::abs(*c - C) < 0.5, "vertical scale learned");
+    expect(c && std::abs(c->c - C) < 0.5, "vertical scale learned");
 
     // A floor spike at x 194..206, 12 units tall.
     std::vector<LiveObject> objs(1);
@@ -252,6 +252,108 @@ int main() {
     auto r2 = g2.run(p2, 30);
     std::printf("\nUnlearned ship: %s (%s)\n", outcome(r2), r2.reason.c_str());
     expect(r2.outcome == SimOutcome::Unsure, "unlearned mode reports unsure instead of guessing");
+
+    // ------------------------------------------------------------------ learning speed & robustness
+    // A fresh calibration, a player jumping on flat ground. `before` switches the truth model to the other
+    // order inside a tick (position moves with the velocity from *before* gravity is applied), which is
+    // what the snapshot sees if it's taken mid-tick.
+    auto learnFresh = [&](Calibration& fresh, bool before, int maxJumps, int junk) {
+        Truth tt; int stepN = 0;
+        PlayerSnap pv = snap(tt);
+        int jumps = 0;
+        for (; jumps < maxJumps && !fresh.ready(Mode::Cube, false, false); ++jumps) {
+            for (int k = 0; k < 120; ++k) {
+                ++stepN;
+                StepInput in; in.pressed = (k == 0); in.holding = (k < 5);
+                double vOld = tt.v;
+                bool jumped = false;
+                if (in.holding && tt.ground) { tt.v = JUMP; tt.ground = false; jumped = true; }
+                else tt.v = std::max(tt.v - G * DT, -15.0);
+                tt.x += VX * DT;
+                tt.y += C * (before && !jumped ? vOld : tt.v) * DT;
+                if (tt.y - HALF <= FLOOR) { tt.y = FLOOR + HALF; tt.v = 0; tt.ground = true; } else tt.ground = false;
+                auto cur = snap(tt);
+                // Junk: a few ticks where something unseen shoved the player (bad velocity readings).
+                if (junk > 0 && k == 40) { cur.v += 7.5; --junk; }
+                fresh.observe(pv, cur, DT, in, stepN);
+                pv = snap(tt);
+            }
+        }
+        return jumps;
+    };
+
+    {
+        Calibration fresh;
+        int jumps = learnFresh(fresh, false, 40, 0);
+        std::printf("\nFresh calibration ready after %d jumps\n", jumps);
+        expect(fresh.ready(Mode::Cube, false, false) && jumps <= 3, "cube physics learned within 3 jumps");
+    }
+    {
+        Calibration fresh;
+        int jumps = learnFresh(fresh, false, 40, 3);
+        auto g = fresh.accel(Mode::Cube, false, false, false, false, 1.f);
+        std::printf("With 3 junk readings: ready after %d jumps, gravity %.3f\n", jumps, g ? *g : 0.0);
+        expect(fresh.ready(Mode::Cube, false, false) && jumps <= 5 && g && std::abs(*g + G) < 0.01 * G,
+            "a few bad readings are outvoted instead of blocking learning");
+    }
+    {
+        Calibration fresh;
+        int jumps = learnFresh(fresh, true, 40, 0);
+        auto ys = fresh.yScale(false);
+        std::printf("Other tick order: ready after %d jumps, picked velocity use %d (1 = before)\n",
+            jumps, ys ? static_cast<int>(ys->use) : -1);
+        expect(ys && ys->use == VelocityUse::Before && std::abs(ys->c - C) < 0.5, "the other tick order is detected");
+
+        // Ghost vs ground truth in that world: early press at x=92 into the floor spike, delays 0..12.
+        auto truthBefore = [&](double startX, int delay) {
+            Truth tt; tt.x = startX;
+            for (int st = 1; st <= 200; ++st) {
+                bool hold = st >= 1 + delay && st < 1 + delay + 5;
+                double vOld = tt.v; bool jumped = false;
+                if (hold && tt.ground) { tt.v = JUMP; tt.ground = false; jumped = true; }
+                else tt.v = std::max(tt.v - G * DT, -15.0);
+                tt.x += VX * DT;
+                tt.y += C * (!jumped ? vOld : tt.v) * DT;
+                if (tt.y - HALF <= FLOOR) { tt.y = FLOOR + HALF; tt.v = 0; tt.ground = true; } else tt.ground = false;
+                if (tt.x - HALF < 206 && tt.x + HALF > 194 && tt.y - HALF < 102 && tt.y + HALF > 90) return false;
+            }
+            return true;
+        };
+        std::vector<LiveObject> spike(1);
+        spike[0].rect = { 194.f, 90.f, 206.f, 102.f }; spike[0].kind = ObjKind::Hazard;
+        int wrong = 0;
+        for (int d = 0; d <= 12; ++d) {
+            PlayerSnap st; st.x = 92; st.y = FLOOR + HALF; st.onGround = true; st.valid = true;
+            Ghost gh(st, spike, bounds, fresh, DT, VX);
+            InputPlan pl; pl.pressAt = 1 + d; pl.releaseAt = pl.pressAt + 5; pl.settleTicks = 12;
+            auto r = gh.run(pl, 140 + d);
+            bool ghostAlive = r.outcome == SimOutcome::Survived;
+            if (r.outcome != SimOutcome::Unsure && ghostAlive != truthBefore(92, d)) ++wrong;
+        }
+        expect(wrong == 0, "in that tick order the ghost still matches ground truth for every delay");
+    }
+
+    // ------------------------------------------------------------------ persistence
+    {
+        auto text = cal.serialize();
+        Calibration loaded;
+        bool okLoad = loaded.deserialize(text);
+        auto g1 = cal.accel(Mode::Cube, false, false, false, false, 1.f), g2 = loaded.accel(Mode::Cube, false, false, false, false, 1.f);
+        auto o1 = cal.orbImpulse(11, Mode::Cube, false, false), o2 = loaded.orbImpulse(11, Mode::Cube, false, false);
+        int same = 0;
+        for (int d = 0; d <= 12; ++d) {
+            PlayerSnap st; st.x = 92; st.y = FLOOR + HALF; st.onGround = true; st.valid = true;
+            Ghost a(st, objs, bounds, cal, DT, VX), b(st, objs, bounds, loaded, DT, VX);
+            InputPlan pl; pl.pressAt = 1 + d; pl.releaseAt = pl.pressAt + 5; pl.settleTicks = 12;
+            auto ra = a.run(pl, 140 + d), rb = b.run(pl, 140 + d);
+            if (ra.outcome == rb.outcome && ra.deathStep == rb.deathStep && ra.steps == rb.steps) ++same;
+        }
+        std::printf("\nSaved calibration: %zu bytes; reloaded ready=%d, identical ghost runs %d/13\n",
+            text.size(), loaded.ready(Mode::Cube, false, false), same);
+        expect(okLoad && loaded.ready(Mode::Cube, false, false) && g1 && g2 && std::abs(*g1 - *g2) < 1e-6
+            && o1 && o2 && std::abs(*o1 - *o2) < 1e-6 && same == 13, "save + load gives the exact same ghost");
+        expect(!loaded.deserialize("something else\n"), "a foreign file is rejected");
+    }
 
     std::printf("\n%s (%d failures)\n", failures ? "TESTS FAILED" : "ALL TESTS PASSED", failures);
     return failures ? 1 : 0;

@@ -18,10 +18,10 @@ namespace sp {
 
     inline constexpr std::array<Stage, 5> kStages = {{
         { "Off",      0,   0,  0 },
-        { "Light",    2, 110, 18 },
-        { "Balanced", 4, 140, 24 },
-        { "Strong",   6, 170, 30 },
-        { "Max",     10, 200, 36 },
+        { "Light",    4, 110, 18 },
+        { "Balanced", 8, 140, 24 },
+        { "Strong",  12, 170, 30 },
+        { "Max",     20, 200, 36 },
     }};
 
     inline constexpr int kDefaultStage = 2;

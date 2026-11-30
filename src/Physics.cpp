@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 
 namespace sp {
     // ---------------------------------------------------------------- modes
@@ -58,6 +59,8 @@ namespace sp {
         // How sure the ghost must be that a click lands inside an orb, in units. The game's own touch test
         // may differ slightly from the object's box, so clicks this close to the edge are "unsure".
         constexpr float kOrbEdge = 1.5f;
+        // How close to a surface still counts as standing on it.
+        constexpr float kRestEps = 0.02f;
 
         struct Box {
             float minX, minY, maxX, maxY;
@@ -88,24 +91,66 @@ namespace sp {
         };
     }
 
-    // ---------------------------------------------------------------- stats
+    // ---------------------------------------------------------------- robust estimates
 
-    void Stat::add(double x) {
-        ++n;
-        double delta = x - mean;
-        mean += delta / n;
-        m2 += delta * (x - mean);
+    void Robust::add(double x) {
+        if (!std::isfinite(x)) return;
+        xs.push_back(x);
+        if (xs.size() > kWindow) xs.erase(xs.begin());
     }
 
-    double Stat::sd() const {
-        return n > 1 ? std::sqrt(m2 / (n - 1)) : 0.0;
+    namespace {
+        double medianOf(std::vector<double> v) {
+            std::sort(v.begin(), v.end());
+            size_t n = v.size();
+            return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+        }
     }
 
-    bool Stat::trusted(int minSamples, double relTol, double absTol) const {
-        return n >= minSamples && sd() <= relTol * std::fabs(mean) + absTol;
+    std::optional<double> Robust::estimate(size_t minAgree, double relTol, double absTol) const {
+        if (xs.size() < minAgree) return std::nullopt;
+        double m = medianOf(xs);
+        double tol = relTol * std::fabs(m) + absTol;
+        double sum = 0.0;
+        size_t agree = 0;
+        for (double x : xs) {
+            if (std::fabs(x - m) <= tol) {
+                sum += x;
+                ++agree;
+            }
+        }
+        if (agree < minAgree || agree * 3 < xs.size() * 2) return std::nullopt;
+        return sum / static_cast<double>(agree);
+    }
+
+    double Robust::agreement(double relTol, double absTol) const {
+        if (xs.empty()) return 0.0;
+        double m = medianOf(xs);
+        double tol = relTol * std::fabs(m) + absTol;
+        size_t agree = 0;
+        for (double x : xs) {
+            if (std::fabs(x - m) <= tol) ++agree;
+        }
+        return static_cast<double>(agree) / static_cast<double>(xs.size());
     }
 
     // ---------------------------------------------------------------- calibration
+
+    namespace {
+        // How closely samples must agree. Physics in GD is deterministic, so good samples agree closely;
+        // tolerances are relative because the game's time unit is measured, not assumed.
+        constexpr double kAccelTol = 0.03;
+        constexpr size_t kAccelAgree = 4;
+        constexpr double kImpulseTol = 0.03;
+        constexpr double kImpulseAbs = 0.05;
+        constexpr size_t kImpulseAgree = 2;
+        constexpr double kScaleTol = 0.02;
+        constexpr size_t kScaleAgree = 6;
+        constexpr double kSlopeTol = 0.03;
+        constexpr size_t kSlopeAgree = 6;
+        constexpr double kTerminalTol = 0.01;
+        constexpr size_t kTerminalAgree = 2;
+    }
 
     Calibration& Calibration::get() {
         static Calibration cal;
@@ -125,6 +170,15 @@ namespace sp {
         return this->shapeKey(mode, mini, upside) | (holding ? 1u << 6 : 0u) | (rising ? 1u << 7 : 0u) | (gm << 8);
     }
 
+    void Calibration::announce(Mode mode, bool mini, bool upside) {
+        auto key = this->shapeKey(mode, mini, upside);
+        if (isModelled(mode) && !m_announced[key] && this->ready(mode, mini, upside)) {
+            m_announced[key] = true;
+            m_dirty = true;
+            logInfo("Ghost learned {}{}{} physics", mini ? "mini " : "", modeName(mode), upside ? " (upside down)" : "");
+        }
+    }
+
     void Calibration::observe(PlayerSnap const& prev, PlayerSnap const& cur, double dt, StepInput const& input, int step) {
         if (input.pressed) m_lastPressStep = step;
         bool recentInput = (step - m_lastInputStep) <= 1;
@@ -142,6 +196,11 @@ namespace sp {
 
         // ---- impulses: what a press does to the velocity
         bool pressRecent = (step - m_lastPressStep) <= 3;
+        auto noteImpulseMove = [&](bool upsideBefore) {
+            if (std::fabs(dv) < 2.0) return;
+            m_impulseMoves.push_back({ dy / dt, prev.v, cur.v, upsideBefore });
+            if (m_impulseMoves.size() > Robust::kWindow) m_impulseMoves.erase(m_impulseMoves.begin());
+        };
         if (clean) {
             auto key = this->shapeKey(cur.mode, cur.mini, prev.upside);
             switch (cur.mode) {
@@ -150,12 +209,14 @@ namespace sp {
                     bool leftGround = prev.onGround && !cur.onGround && prev.upside == cur.upside;
                     if (leftGround && (pressRecent || input.holding) && std::fabs(dv) > 2.0) {
                         m_impulse[key].add(cur.v);
+                        noteImpulseMove(prev.upside);
                     }
                     break;
                 }
                 case Mode::Ufo: {
                     if (pressRecent && prev.upside == cur.upside && std::fabs(dv) > 1.5 && m_lastPressStep != -100) {
                         m_impulse[key].add(cur.v);
+                        noteImpulseMove(prev.upside);
                         m_lastPressStep = -100; // one sample per press
                     }
                     break;
@@ -178,11 +239,7 @@ namespace sp {
         if (clean && airborne && prev.upside == cur.upside && !recentInput && !input.pressed && !input.released) {
             if (cur.mode == Mode::Wave) {
                 if (std::fabs(dx) > 0.05) {
-                    auto& slope = m_waveSlope[cur.mini ? 1 : 0];
-                    double s = std::fabs(dy / dx);
-                    if (slope.n < 6 || std::fabs(s - slope.mean) < 6.0 * slope.sd() + 0.05 * slope.mean) {
-                        slope.add(s);
-                    }
+                    m_waveSlope[cur.mini ? 1 : 0].add(std::fabs(dy / dx));
                 }
             }
             else {
@@ -192,20 +249,15 @@ namespace sp {
                     if (std::fabs(cur.v) > 1.0) m_terminal[key].add(cur.v);
                 }
                 else {
-                    auto& st = m_accel[key];
-                    double a = dv / dt;
-                    if (st.n < 6 || std::fabs(a - st.mean) < 6.0 * st.sd() + 0.25 * std::fabs(st.mean)) {
-                        st.add(a);
-                    }
+                    m_accel[key].add(dv / dt);
                 }
 
-                if (std::fabs(cur.v) > 1.0) {
-                    auto& cs = m_yScale[cur.upside ? 1 : 0];
-                    double c = dy / (cur.v * dt);
-                    if (cs.n < 6 || std::fabs(c - cs.mean) < 6.0 * cs.sd() + 0.05 * std::fabs(cs.mean)) {
-                        cs.add(c);
-                    }
-                }
+                // Position change against each candidate velocity; whichever fits consistently wins.
+                auto& scales = m_yScale[cur.upside ? 1 : 0];
+                double vAvg = 0.5 * (prev.v + cur.v);
+                if (std::fabs(cur.v) > 1.0) scales[0].add(dy / (cur.v * dt));
+                if (std::fabs(prev.v) > 1.0) scales[1].add(dy / (prev.v * dt));
+                if (std::fabs(vAvg) > 1.0) scales[2].add(dy / (vAvg * dt));
 
                 auto shape = this->shapeKey(cur.mode, cur.mini, cur.upside);
                 auto it = m_vRange.find(shape);
@@ -219,24 +271,20 @@ namespace sp {
             }
         }
 
-        auto announceKey = this->shapeKey(cur.mode, cur.mini, cur.upside);
-        if (isModelled(cur.mode) && !m_announced[announceKey] && this->ready(cur.mode, cur.mini, cur.upside)) {
-            m_announced[announceKey] = true;
-            logInfo("Ghost learned {}{}{} physics", cur.mini ? "mini " : "", modeName(cur.mode), cur.upside ? " (upside down)" : "");
-        }
+        this->announce(cur.mode, cur.mini, cur.upside);
     }
 
     std::optional<double> Calibration::accel(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const {
         bool holdKey = holdMatters(mode) && holding;
         auto it = m_accel.find(this->accelKey(mode, mini, upside, holdKey, rising, gravityMod));
-        if (it != m_accel.end() && it->second.trusted(4, 0.08, 0.5)) {
-            return it->second.mean;
+        if (it != m_accel.end()) {
+            if (auto a = it->second.estimate(kAccelAgree, kAccelTol, 1e-9)) return a;
         }
         // Cube, ball, UFO and swing fall the same way going up or down; borrow the other half if needed.
         if (mode != Mode::Ship && mode != Mode::Robot) {
             auto other = m_accel.find(this->accelKey(mode, mini, upside, holdKey, !rising, gravityMod));
-            if (other != m_accel.end() && other->second.trusted(6, 0.05, 0.5)) {
-                return other->second.mean;
+            if (other != m_accel.end()) {
+                if (auto a = other->second.estimate(kAccelAgree + 2, kAccelTol, 1e-9)) return a;
             }
         }
         return std::nullopt;
@@ -245,30 +293,44 @@ namespace sp {
     std::optional<double> Calibration::terminal(Mode mode, bool mini, bool upside, bool holding, bool rising, float gravityMod) const {
         bool holdKey = holdMatters(mode) && holding;
         auto it = m_terminal.find(this->accelKey(mode, mini, upside, holdKey, rising, gravityMod));
-        if (it != m_terminal.end() && it->second.trusted(2, 0.02, 0.05)) {
-            return it->second.mean;
-        }
-        return std::nullopt;
+        if (it == m_terminal.end()) return std::nullopt;
+        return it->second.estimate(kTerminalAgree, kTerminalTol, 0.01);
     }
 
     std::optional<double> Calibration::impulse(Mode mode, bool mini, bool upside) const {
         auto it = m_impulse.find(this->shapeKey(mode, mini, upside));
-        if (it != m_impulse.end() && it->second.trusted(2, 0.04, 0.05)) {
-            return it->second.mean;
-        }
-        return std::nullopt;
+        if (it == m_impulse.end()) return std::nullopt;
+        return it->second.estimate(kImpulseAgree, kImpulseTol, kImpulseAbs);
     }
 
-    std::optional<double> Calibration::yScale(bool upside) const {
-        auto const& st = m_yScale[upside ? 1 : 0];
-        if (st.trusted(6, 0.03, 0.01)) return st.mean;
-        return std::nullopt;
+    std::optional<YScale> Calibration::yScale(bool upside) const {
+        auto const& scales = m_yScale[upside ? 1 : 0];
+        std::optional<YScale> best;
+        double bestAgreement = 0.0;
+        for (int h = 0; h < 3; ++h) {
+            auto c = scales[h].estimate(kScaleAgree, kScaleTol, 1e-6);
+            if (!c) continue;
+            double agreement = scales[h].agreement(kScaleTol, 1e-6);
+            if (!best || agreement > bestAgreement + 1e-9) {
+                best = YScale { *c, static_cast<VelocityUse>(h) };
+                bestAgreement = agreement;
+            }
+        }
+        return best;
+    }
+
+    std::optional<double> Calibration::impulseMoveFraction() const {
+        Robust fractions;
+        for (auto const& m : m_impulseMoves) {
+            auto ys = this->yScale(m.upside);
+            if (!ys || std::fabs(m.vCur - m.vPrev) < 2.0) continue;
+            fractions.add((m.dyPerDt / ys->c - m.vPrev) / (m.vCur - m.vPrev));
+        }
+        return fractions.estimate(2, 0.0, 0.12);
     }
 
     std::optional<double> Calibration::waveSlope(bool mini) const {
-        auto const& st = m_waveSlope[mini ? 1 : 0];
-        if (st.trusted(6, 0.03, 0.005)) return st.mean;
-        return std::nullopt;
+        return m_waveSlope[mini ? 1 : 0].estimate(kSlopeAgree, kSlopeTol, 0.005);
     }
 
     bool Calibration::velocityInRange(Mode mode, bool mini, bool upside, double v) const {
@@ -299,11 +361,11 @@ namespace sp {
         switch (mode) {
             case Mode::Cube:
             case Mode::Ufo:
-                return fall && this->impulse(mode, mini, upside);
+                return fall && this->impulse(mode, mini, upside) && this->impulseMoveFraction();
             case Mode::Ball:
             case Mode::Swing:
-                return fall && this->impulse(mode, mini, upside) && this->yScale(!upside) &&
-                    this->accel(mode, mini, !upside, false, false, 1.f);
+                return fall && this->impulse(mode, mini, upside) && this->impulseMoveFraction() &&
+                    this->yScale(!upside) && this->accel(mode, mini, !upside, false, false, 1.f);
             case Mode::Ship:
                 return this->accel(mode, mini, upside, true, true, 1.f) && fall;
             default:
@@ -329,8 +391,10 @@ namespace sp {
         auto key = this->orbKey(orbType, mode, mini, upsideBefore);
         bool wasTrusted = this->orbImpulse(orbType, mode, mini, upsideBefore).has_value();
         m_orbImpulse[key].add(vAfter);
-        m_orbFlip[key].add(flipped ? 1.0 : 0.0);
+        auto& flips = m_orbFlip[key];
+        (flipped ? flips.first : flips.second)++;
         if (!wasTrusted && this->orbImpulse(orbType, mode, mini, upsideBefore)) {
+            m_dirty = true;
             logInfo(
                 "Ghost learned the {} as {}{}{}{}", orbName(orbType), mini ? "mini " : "", modeName(mode),
                 upsideBefore ? " (upside down)" : "", flipped ? ", it flips gravity" : ""
@@ -342,6 +406,7 @@ namespace sp {
         int i = afterRing ? 1 : 0;
         auto before = this->holdEntryRule(afterRing);
         (fired ? m_holdYes[i] : m_holdNo[i])++;
+        m_dirty = true;
         auto after = this->holdEntryRule(afterRing);
         if (after != before && after != OrbRule::Unknown) {
             logInfo(
@@ -355,22 +420,22 @@ namespace sp {
         if (gap < 1) return;
         if (fired) m_tapMaxHit = std::max(m_tapMaxHit, gap);
         else m_tapMinMiss = std::min(m_tapMinMiss, gap);
+        m_dirty = true;
     }
 
     std::optional<double> Calibration::orbImpulse(int orbType, Mode mode, bool mini, bool upside) const {
         auto it = m_orbImpulse.find(this->orbKey(orbType, mode, mini, upside));
-        if (it != m_orbImpulse.end() && it->second.trusted(2, 0.04, 0.05)) {
-            return it->second.mean;
-        }
-        return std::nullopt;
+        if (it == m_orbImpulse.end()) return std::nullopt;
+        return it->second.estimate(kImpulseAgree, kImpulseTol, kImpulseAbs);
     }
 
     std::optional<bool> Calibration::orbFlips(int orbType, Mode mode, bool mini, bool upside) const {
         auto it = m_orbFlip.find(this->orbKey(orbType, mode, mini, upside));
+        if (it == m_orbFlip.end()) return std::nullopt;
+        auto [yes, no] = it->second;
         // Every observation must agree.
-        if (it == m_orbFlip.end() || it->second.n < 1) return std::nullopt;
-        if (it->second.mean < 1e-9) return false;
-        if (it->second.mean > 1.0 - 1e-9) return true;
+        if (yes > 0 && no == 0) return true;
+        if (no > 0 && yes == 0) return false;
         return std::nullopt;
     }
 
@@ -400,7 +465,7 @@ namespace sp {
         for (int type : { 11, 12, 35, 13, 29, 32 }) {
             bool any = false;
             for (auto const& [key, st] : m_orbImpulse) {
-                if (((key >> 8) & 0xff) == static_cast<uint32_t>(type) && st.trusted(2, 0.04, 0.05)) any = true;
+                if (((key >> 8) & 0xff) == static_cast<uint32_t>(type) && st.estimate(kImpulseAgree, kImpulseTol, kImpulseAbs)) any = true;
             }
             if (any) {
                 if (!out.empty()) out += ", ";
@@ -419,6 +484,111 @@ namespace sp {
             out += fmt::format("{}{}", modeName(mode), any ? ":ok" : ":--");
         }
         return out + "  |  " + this->orbSummary();
+    }
+
+    std::string Calibration::readyList() const {
+        std::string out;
+        for (auto mode : { Mode::Cube, Mode::Ship, Mode::Ball, Mode::Ufo, Mode::Wave, Mode::Swing }) {
+            for (bool mini : { false, true }) {
+                if (!this->ready(mode, mini, false) && !this->ready(mode, mini, true)) continue;
+                if (!out.empty()) out += ", ";
+                out += fmt::format("{}{}", mini ? "mini " : "", modeName(mode));
+            }
+        }
+        auto orbs = this->orbSummary();
+        if (orbs != "no orbs learned yet") out += (out.empty() ? "" : "; ") + orbs;
+        return out.empty() ? "nothing yet" : out;
+    }
+
+    // ---------------------------------------------------------------- persistence
+    //
+    // One record per line: a tag, a key, then the numbers. Unknown tags are skipped, so older files keep
+    // loading if new kinds of measurement are added later.
+
+    namespace {
+        constexpr char const* kFormat = "starryprojection-calibration 1";
+
+        void writeSamples(std::string& out, char const* tag, uint32_t key, Robust const& r) {
+            if (r.xs.empty()) return;
+            out += fmt::format("{} {}", tag, key);
+            for (double x : r.xs) out += fmt::format(" {:.9g}", x);
+            out += '\n';
+        }
+    }
+
+    std::string Calibration::serialize() const {
+        std::string out = kFormat;
+        out += '\n';
+        for (auto const& [k, r] : m_accel) writeSamples(out, "A", k, r);
+        for (auto const& [k, r] : m_terminal) writeSamples(out, "T", k, r);
+        for (auto const& [k, r] : m_impulse) writeSamples(out, "I", k, r);
+        for (auto const& [k, r] : m_orbImpulse) writeSamples(out, "O", k, r);
+        for (uint32_t up = 0; up < 2; ++up) {
+            for (uint32_t h = 0; h < 3; ++h) writeSamples(out, "Y", up * 4 + h, m_yScale[up][h]);
+            writeSamples(out, "W", up, m_waveSlope[up]);
+        }
+        for (auto const& m : m_impulseMoves) {
+            out += fmt::format("N {} {:.9g} {:.9g} {:.9g}\n", m.upside ? 1 : 0, m.dyPerDt, m.vPrev, m.vCur);
+        }
+        for (auto const& [k, r] : m_vRange) out += fmt::format("R {} {:.9g} {:.9g}\n", k, r.first, r.second);
+        for (auto const& [k, f] : m_orbFlip) out += fmt::format("F {} {} {}\n", k, f.first, f.second);
+        out += fmt::format("H 0 {} {}\nH 1 {} {}\n", m_holdYes[0], m_holdNo[0], m_holdYes[1], m_holdNo[1]);
+        out += fmt::format("P 0 {} {}\n", m_tapMaxHit, m_tapMinMiss);
+        out += "L 0";
+        for (int l : m_latencies) out += fmt::format(" {}", l);
+        out += '\n';
+        return out;
+    }
+
+    bool Calibration::deserialize(std::string const& text) {
+        std::istringstream in(text);
+        std::string line;
+        if (!std::getline(in, line) || line != kFormat) return false;
+
+        Calibration loaded;
+        while (std::getline(in, line)) {
+            std::istringstream ls(line);
+            std::string tag;
+            uint32_t key = 0;
+            if (!(ls >> tag >> key)) continue;
+            std::vector<double> nums;
+            double x;
+            while (ls >> x) nums.push_back(x);
+
+            auto fill = [&](Robust& r) { for (double n : nums) r.add(n); };
+            if (tag == "A") fill(loaded.m_accel[key]);
+            else if (tag == "T") fill(loaded.m_terminal[key]);
+            else if (tag == "I") fill(loaded.m_impulse[key]);
+            else if (tag == "O") fill(loaded.m_orbImpulse[key]);
+            else if (tag == "Y" && key / 4 < 2 && key % 4 < 3) fill(loaded.m_yScale[key / 4][key % 4]);
+            else if (tag == "W" && key < 2) fill(loaded.m_waveSlope[key]);
+            else if (tag == "N" && nums.size() == 3) loaded.m_impulseMoves.push_back({ nums[0], nums[1], nums[2], key != 0 });
+            else if (tag == "R" && nums.size() == 2) loaded.m_vRange[key] = { nums[0], nums[1] };
+            else if (tag == "F" && nums.size() == 2) loaded.m_orbFlip[key] = { static_cast<int>(nums[0]), static_cast<int>(nums[1]) };
+            else if (tag == "H" && key < 2 && nums.size() == 2) {
+                loaded.m_holdYes[key] = static_cast<int>(nums[0]);
+                loaded.m_holdNo[key] = static_cast<int>(nums[1]);
+            }
+            else if (tag == "P" && nums.size() == 2) {
+                loaded.m_tapMaxHit = static_cast<int>(nums[0]);
+                loaded.m_tapMinMiss = static_cast<int>(nums[1]);
+            }
+            else if (tag == "L") {
+                for (double n : nums) loaded.m_latencies.push_back(static_cast<int>(n));
+            }
+        }
+
+        // Don't re-announce what was already learned in an earlier session.
+        for (auto mode : { Mode::Cube, Mode::Ship, Mode::Ball, Mode::Ufo, Mode::Wave, Mode::Swing }) {
+            for (bool mini : { false, true }) {
+                for (bool upside : { false, true }) {
+                    if (loaded.ready(mode, mini, upside)) loaded.m_announced[loaded.shapeKey(mode, mini, upside)] = true;
+                }
+            }
+        }
+        *this = std::move(loaded);
+        m_dirty = false;
+        return true;
     }
 
     // ---------------------------------------------------------------- ghost
@@ -470,6 +640,7 @@ namespace sp {
                 ringSincePress = false;
                 std::fill(firedThisPress.begin(), firedThisPress.end(), 0);
             }
+            double const vStart = v;
 
             // ---- orbs the ghost is touching at the start of this tick
             bool impulseStep = false;
@@ -602,7 +773,17 @@ namespace sp {
                 }
                 auto c = m_cal.yScale(upside);
                 if (!c) return unsure(s, "vertical scale not learned yet");
-                dy = *c * v * m_dt;
+                double vUse;
+                if (impulseStep) {
+                    double f = m_cal.impulseMoveFraction().value_or(
+                        c->use == VelocityUse::After ? 1.0 : c->use == VelocityUse::Before ? 0.0 : 0.5
+                    );
+                    vUse = f * v + (1.0 - f) * vStart;
+                }
+                else {
+                    vUse = c->use == VelocityUse::After ? v : c->use == VelocityUse::Before ? vStart : 0.5 * (vStart + v);
+                }
+                dy = c->c * vUse * m_dt;
             }
 
             double const prevBottom = y - hh;
@@ -612,9 +793,11 @@ namespace sp {
 
             // ---- floor and ceiling (never deadly)
             bool contact = false;
+            // Resting exactly on a surface counts as touching it: depending on the game's order inside a tick,
+            // a player standing still may not sink into the floor at all during a tick.
             if (m_bounds.floor) {
-                if (y - hh < *m_bounds.floor) {
-                    y = *m_bounds.floor + hh;
+                if (y - hh < *m_bounds.floor + kRestEps && dy <= 0.0) {
+                    if (y - hh < *m_bounds.floor) y = *m_bounds.floor + hh;
                     v = 0.0;
                     if (!upside || twoWay) contact = true;
                 }
@@ -623,8 +806,8 @@ namespace sp {
                 return unsure(s, "below where the player has been");
             }
             if (m_bounds.ceiling) {
-                if (y + hh > *m_bounds.ceiling) {
-                    y = *m_bounds.ceiling - hh;
+                if (y + hh > *m_bounds.ceiling - kRestEps && dy >= 0.0) {
+                    if (y + hh > *m_bounds.ceiling) y = *m_bounds.ceiling - hh;
                     v = 0.0;
                     if (upside || twoWay) contact = true;
                 }
@@ -642,7 +825,8 @@ namespace sp {
             for (auto const& obj : m_objects) {
                 if (obj.kind != ObjKind::Solid) continue;
                 Box box = Box::of(obj.rect);
-                if (!body.overlaps(box)) continue;
+                Box probe { body.minX, body.minY - kRestEps, body.maxX, body.maxY + kRestEps };
+                if (!probe.overlaps(box)) continue;
                 if (obj.approximate) return unsure(s, "rotated block");
 
                 float tol = static_cast<float>(std::fabs(dy)) + 2.f;
