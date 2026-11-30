@@ -639,7 +639,8 @@ namespace sp {
         // The game's own touch area for orbs can be a little bigger than the object's box, so a firing is
         // attributed with a small margin. Evidence that an orb did NOT fire still needs a deep overlap.
         constexpr float kFireMargin = 8.f;
-        auto near = [&](PlayerSnap const& p, AABB const& r) {
+        // (Not called "near": Windows headers define that as an empty macro.)
+        auto closeTo = [&](PlayerSnap const& p, AABB const& r) {
             AABB grown { r.minX - kFireMargin, r.minY - kFireMargin, r.maxX + kFireMargin, r.maxY + kFireMargin };
             return overlaps(p, grown);
         };
@@ -649,7 +650,7 @@ namespace sp {
         std::unordered_set<int> touchingIds;
         for (auto const& obj : m_scratch) {
             if (obj.kind != ObjKind::Orb) continue;
-            if (near(cur, obj.rect) || near(prev, obj.rect)) nearby.push_back(&obj);
+            if (closeTo(cur, obj.rect) || closeTo(prev, obj.rect)) nearby.push_back(&obj);
             if (!overlaps(cur, obj.rect) && !overlaps(prev, obj.rect)) continue;
             touching.push_back(&obj);
             touchingIds.insert(obj.uid);
