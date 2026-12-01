@@ -1,3 +1,7 @@
+# v1.8.0
+- Ship, wave and swing: an input is only moved when the death it leads to comes before you could act again. To judge a press the ghost has to guess when you'd let go, and to judge a release it has to assume you'd never press again, so a death further out than your quickest hold (or quickest gap between clicks) is one you'd have steered around yourself. Those inputs now go through untouched instead of being held back by up to 20 ticks
+- Your hold and gap times are learned per mode while you play, and Copy Log shows them along with how many inputs were left alone this way
+
 # v1.7.2
 - Fixed: when a press was delayed and you were still holding when it went in, your release went through on time, so the game got a hold shorter by the whole delay. The ghost plans with your normal hold, so short fixes could miss an orb you'd have held into (Quantum's start: every fix of 13t or less died at the same saw, every fix of 15t or more worked). A delayed press now always moves its release by the same amount, so your hold reaches the game unchanged
 

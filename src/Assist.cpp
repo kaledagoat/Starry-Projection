@@ -23,6 +23,8 @@ namespace sp {
         constexpr size_t kMaxQueue = 16;
         constexpr float kNormalFloor = 90.f;
         constexpr float kMinClearance = 2.f;
+        // Extra ticks on top of your quickest next input before a steered-mode death counts as yours to fix.
+        constexpr int kSteerSlack = 2;
         // Most game-physics ticks one decision may spend (a normal press costs ~110).
         constexpr int kTickBudget = 6000;
 
@@ -176,6 +178,62 @@ namespace sp {
         return std::clamp(median(m_holds[static_cast<int>(mode)], fallback), 1, 60);
     }
 
+    namespace {
+        // A low percentile: what you do on your quicker inputs, without one odd tap deciding it.
+        int quickest(std::vector<int> values, int fallback) {
+            if (values.size() < 3) return fallback;
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 5];
+        }
+    }
+
+    int Assist::quickestHold(Mode mode) const {
+        return std::clamp(quickest(m_holds[static_cast<int>(mode)], 6), 1, 60);
+    }
+
+    int Assist::quickestGap(Mode mode) const {
+        return std::clamp(quickest(m_gaps[static_cast<int>(mode)], 6), 1, 60);
+    }
+
+    void Assist::noteGap(Mode mode, int ticks) {
+        if (ticks <= 0 || ticks > 240) return; // a pause, a restart or a new section, not a gap between clicks
+        auto& list = m_gaps[static_cast<int>(mode)];
+        list.push_back(ticks);
+        if (list.size() > 15) list.erase(list.begin());
+    }
+
+    void Assist::noteRelease(int naturalStep) {
+        if (m_pressArrivalStep >= 0) {
+            this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
+            m_pressArrivalStep = -1;
+        }
+        m_releaseArrivalStep = naturalStep;
+        m_releaseMode = m_pressMode;
+    }
+
+    void Assist::notePress(int naturalStep) {
+        if (m_releaseArrivalStep >= 0) {
+            this->noteGap(m_releaseMode, naturalStep - m_releaseArrivalStep);
+            m_releaseArrivalStep = -1;
+        }
+        m_pressArrivalStep = naturalStep;
+    }
+
+    std::string Assist::describeRhythm() const {
+        std::string out;
+        for (Mode mode : { Mode::Ship, Mode::Wave, Mode::Swing }) {
+            auto const& holds = m_holds[static_cast<int>(mode)];
+            auto const& gaps = m_gaps[static_cast<int>(mode)];
+            if (holds.empty() && gaps.empty()) continue;
+            out += fmt::format(
+                "{}{}: hold {}t (quickest {}t, {} samples), gap {}t (quickest {}t, {} samples)",
+                out.empty() ? "" : "; ", modeName(mode), median(holds, 0), this->quickestHold(mode), holds.size(),
+                median(gaps, 0), this->quickestGap(mode), gaps.size()
+            );
+        }
+        return out.empty() ? std::string("no steered inputs yet") : out;
+    }
+
     void Assist::noteHold(Mode mode, int ticks) {
         auto& list = m_holds[static_cast<int>(mode)];
         list.push_back(ticks);
@@ -322,6 +380,26 @@ namespace sp {
             return choice;
         }
 
+        // Steered modes (ship, wave, swing): the ghost has to guess when you'd let go (for a press) or press
+        // again (for a release), and after that it just holds still. A death further away than your quickest
+        // next input is one you'd have steered around yourself, so the input is left alone. Only a death that
+        // comes before you could possibly act again is certain enough to move your input for.
+        if (isSteered(snap.mode)) {
+            Mode const m = snap.mode;
+            int const next = !down ? this->quickestGap(m)
+                : m == Mode::Swing ? this->quickestHold(m) + this->quickestGap(m) // swing only reacts to presses
+                : this->quickestHold(m);
+            int const window = 1 + latency + next + kSteerSlack;
+            if (now.deathStep > window) {
+                ++m_steeredPassed;
+                choice.note = fmt::format(
+                    "\"{}\" in {}t comes after your next input (your quickest {} here is {}t)", now.reason, now.deathStep,
+                    !down ? "gap before pressing again" : m == Mode::Swing ? "press-to-press" : "hold", next
+                );
+                return choice;
+            }
+        }
+
         // A press that never made the player jump can't be blamed for a death further on; the player
         // will press again before then. Only step in if the death comes right after it.
         // (Unless a slightly later press would catch an orb: missing an orb by clicking early is exactly
@@ -436,12 +514,11 @@ namespace sp {
             if (down) {
                 m_lastPressLogStep = m_step;
                 m_lastPressVerdict = "queued behind an input that was being delayed";
-                m_pressArrivalStep = naturalStep;
+                this->notePress(naturalStep);
                 m_pressMode = m_last.mode;
             }
-            else if (m_pressArrivalStep >= 0) {
-                this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
-                m_pressArrivalStep = -1;
+            else {
+                this->noteRelease(naturalStep);
             }
             return true;
         }
@@ -450,10 +527,7 @@ namespace sp {
 
         if (!down && m_releaseShift > 0) {
             // Its press was moved later and has gone in already: keep the hold you actually made.
-            if (m_pressArrivalStep >= 0) {
-                this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
-                m_pressArrivalStep = -1;
-            }
+            this->noteRelease(naturalStep);
             int const due = std::max(naturalStep + m_releaseShift, m_shiftedPressDue + 1);
             m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
             m_releaseShift = 0;
@@ -463,12 +537,11 @@ namespace sp {
 
         auto snap = snapPlayer(layer->m_player1);
         if (down) {
-            m_pressArrivalStep = naturalStep;
+            this->notePress(naturalStep);
             m_pressMode = snap.mode;
         }
-        else if (m_pressArrivalStep >= 0) {
-            this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
-            m_pressArrivalStep = -1;
+        else {
+            this->noteRelease(naturalStep);
         }
 
         int const stage = currentStage();
@@ -806,14 +879,15 @@ namespace sp {
             "Ticks\n  observed {} (moving {}, still {}), tick length {:.6f}, x speed {:.2f}/unit\n"
             "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n"
             "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {} [{}], ambiguous {})\n"
-            "  clicks handed over mid-tick {}, between ticks {}\n",
+            "  clicks handed over mid-tick {}, between ticks {}\n"
+            "  steered rhythm: {}; inputs left alone because the death came after your next one: {}\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),
             m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level"),
             TrajectoryGhost::get().describe(),
             Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)",
             m_latencyMatched, m_latencyExpired, m_orbFiresSeen, m_orbFiresDirty, describeFlagCounts(m_orbDirtyFlags),
-            m_orbFiresAmbiguous, m_inputsInTick, m_inputsBetweenTicks
+            m_orbFiresAmbiguous, m_inputsInTick, m_inputsBetweenTicks, this->describeRhythm(), m_steeredPassed
         );
     }
 

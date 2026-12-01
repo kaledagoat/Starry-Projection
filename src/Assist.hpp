@@ -65,6 +65,14 @@ namespace sp {
         void deliver(GJBaseGameLayer* layer, Pending const& p);
         int holdEstimate(Mode mode) const;
         void noteHold(Mode mode, int ticks);
+        // Your quickest hold / gap between a release and the next press in this mode (a low percentile of
+        // recent ones). In steered modes a death further away than that comes after your next input.
+        int quickestHold(Mode mode) const;
+        int quickestGap(Mode mode) const;
+        void noteGap(Mode mode, int ticks);
+        void noteRelease(int naturalStep);
+        void notePress(int naturalStep);
+        std::string describeRhythm() const;
         void resetSection(PlayerSnap const& snap);
         void learnBounds(PlayerSnap const& snap);
         void observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur, int step, bool holding);
@@ -107,6 +115,10 @@ namespace sp {
         int m_pressArrivalStep = -1;
         Mode m_pressMode = Mode::Cube;
         std::vector<int> m_holds[static_cast<int>(Mode::Count)];
+        std::vector<int> m_gaps[static_cast<int>(Mode::Count)];
+        int m_releaseArrivalStep = -1;
+        Mode m_releaseMode = Mode::Cube;
+        int m_steeredPassed = 0; // steered inputs left alone because the death came after the next input
 
         // press-effect latency measurement (cube jumps)
         int m_expectEffectStep = -1;
