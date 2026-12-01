@@ -1,3 +1,8 @@
+# v1.8.1
+- Straight fly and wave spam stay even: in ship, wave and swing a delay can't be longer than your own usual gap (before a press) or hold (before a release) in that mode, so a fast spam only ever gets a delay of a few ticks instead of up to 20, which left one long gap and then a short one. Slow flying keeps the full stage limit
+- No more lag spikes from the ghost: each decision gets at most 3 ms in ship/wave/swing (8 ms for jumps). Past that the search stops and your input goes through as you made it. Searching up to 40 delays just for the log hint could hitch a frame and bunch clicks, most of all at high tick rates
+- Copy Log shows how long decisions take (average, slowest, how many were cut short)
+
 # v1.8.0
 - Ship, wave and swing: an input is only moved when the death it leads to comes before you could act again. To judge a press the ghost has to guess when you'd let go, and to judge a release it has to assume you'd never press again, so a death further out than your quickest hold (or quickest gap between clicks) is one you'd have steered around yourself. Those inputs now go through untouched instead of being held back by up to 20 ticks
 - Your hold and gap times are learned per mode while you play, and Copy Log shows them along with how many inputs were left alone this way

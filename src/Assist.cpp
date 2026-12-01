@@ -13,6 +13,7 @@
 #include <Geode/utils/casts.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 using namespace geode::prelude;
@@ -27,6 +28,11 @@ namespace sp {
         constexpr int kSteerSlack = 2;
         // Most game-physics ticks one decision may spend (a normal press costs ~110).
         constexpr int kTickBudget = 6000;
+        // Most wall-clock time one decision may take. Past this the search stops and the input goes through as
+        // you made it: a hitch would make the frame late and bunch your clicks. Tight in steered modes, where
+        // inputs come many times a second (straight fly, wave spam); looser for jumps, which are one-offs.
+        constexpr double kTimeBudgetSteeredMs = 3.0;
+        constexpr double kTimeBudgetMs = 8.0;
 
         int median(std::vector<int> values, int fallback) {
             if (values.empty()) return fallback;
@@ -196,7 +202,8 @@ namespace sp {
     }
 
     void Assist::noteGap(Mode mode, int ticks) {
-        if (ticks <= 0 || ticks > 240) return; // a pause, a restart or a new section, not a gap between clicks
+        int const second = m_dt > 0.0 ? static_cast<int>(std::lround(1.0 / m_dt)) : 240;
+        if (ticks <= 0 || ticks > second) return; // a pause, a restart or a new section, not a gap between clicks
         auto& list = m_gaps[static_cast<int>(mode)];
         list.push_back(ticks);
         if (list.size() > 15) list.erase(list.begin());
@@ -322,10 +329,26 @@ namespace sp {
     Assist::Choice Assist::decide(GJBaseGameLayer* layer, PlayerSnap const& snap, bool down, bool gamePhysics) {
         Choice choice;
         auto const& stage = kStages[currentStage()];
-        int const maxDelay = stage.maxDelay;
+        int const stageMax = stage.maxDelay;
+        int maxDelay = stageMax;
         int const horizon = isSteered(snap.mode) ? stage.flyingHorizon : stage.horizon;
         int const latency = Calibration::get().pressLatency();
         int const hold = this->holdEstimate(snap.mode);
+        if (isSteered(snap.mode)) {
+            // A delay longer than your own rhythm here isn't a slightly late click any more: it rewrites the
+            // pattern (a 15-tick delay inside a 3-tick wave spam leaves one long gap and then a short one).
+            // Keep it within your usual gap before a press / your usual hold before a release.
+            auto const& holds = m_holds[static_cast<int>(snap.mode)];
+            auto const& gaps = m_gaps[static_cast<int>(snap.mode)];
+            int rhythm = 0;
+            if (snap.mode == Mode::Swing) {
+                if (holds.size() >= 3 && gaps.size() >= 3) rhythm = median(holds, 0) + median(gaps, 0);
+            }
+            else if (down ? gaps.size() >= 3 : holds.size() >= 3) {
+                rhythm = median(down ? gaps : holds, 0);
+            }
+            if (rhythm > 0) maxDelay = std::clamp(rhythm, 2, stageMax);
+        }
 
         // Pull the slice of level the ghost could reach in the lookahead window.
         double reach = std::fabs(m_xSpeed * m_dt) * (horizon + maxDelay + hold + 4) + 60.0;
@@ -339,7 +362,17 @@ namespace sp {
         Ghost learned(snap, m_scratch, this->currentBounds(), Calibration::get(), m_dt, m_xSpeed);
         auto& trajectory = TrajectoryGhost::get();
         int const ticksAtStart = trajectory.ticksSimulated();
-        auto overBudget = [&] { return gamePhysics && trajectory.ticksSimulated() - ticksAtStart > kTickBudget; };
+        auto const started = std::chrono::steady_clock::now();
+        double const timeBudget = isSteered(snap.mode) ? kTimeBudgetSteeredMs : kTimeBudgetMs;
+        auto overBudget = [&] {
+            if (gamePhysics && trajectory.ticksSimulated() - ticksAtStart > kTickBudget) return true;
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+            if (ms > timeBudget) {
+                m_decisionCut = true;
+                return true;
+            }
+            return false;
+        };
         struct {
             Ghost& learned;
             TrajectoryGhost& trajectory;
@@ -462,7 +495,9 @@ namespace sp {
                 if (ok(d) && ok(d + 1) && std::min(later[d].clearance, later[d + 1].clearance) >= kMinClearance) needed = d;
             }
             std::string hint = needed
-                ? fmt::format("a {}t delay would have worked, this stage allows {}t", needed, maxDelay)
+                ? (maxDelay < stageMax
+                    ? fmt::format("a {}t delay would have worked, but your rhythm here allows {}t", needed, maxDelay)
+                    : fmt::format("a {}t delay would have worked, this stage allows {}t", needed, maxDelay))
                 : fmt::format("no delay up to {}t helps (late click, or this spot needs a different input)", extended);
             m_lastDecline = fmt::format("ghost saw \"{}\" coming; {}", now.reason, hint);
             choice.note = fmt::format("declined: ghost sees \"{}\" in {}t; {}", now.reason, now.deathStep, hint);
@@ -555,7 +590,17 @@ namespace sp {
         if (stage == 0) verdict = "passed (assist off)";
         else if (!predictable) verdict = fmt::format("passed: {}", why.empty() ? "not predicting" : why);
         if (predictable) {
+            m_decisionCut = false;
+            auto const t0 = std::chrono::steady_clock::now();
             auto choice = this->decide(layer, snap, down, gamePhysics);
+            double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++m_decisions;
+            m_decisionMsTotal += ms;
+            m_decisionMsMax = std::max(m_decisionMsMax, ms);
+            if (m_decisionCut) {
+                ++m_decisionsCut;
+                if (choice.delay == 0) choice.note += " (search cut short to keep the frame on time)";
+            }
             choice.note += gamePhysics ? " [game physics]" : " [learned physics]";
             delay = choice.delay;
             verdict = delay > 0 ? fmt::format("fixed: {}", choice.note) : fmt::format("passed: {}", choice.note);
@@ -880,14 +925,16 @@ namespace sp {
             "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n"
             "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {} [{}], ambiguous {})\n"
             "  clicks handed over mid-tick {}, between ticks {}\n"
-            "  steered rhythm: {}; inputs left alone because the death came after your next one: {}\n",
+            "  steered rhythm: {}; inputs left alone because the death came after your next one: {}\n"
+            "  decision time: {} decisions, average {:.2f} ms, slowest {:.1f} ms, {} cut short ({:.0f} ms limit flying, {:.0f} ms jumping)\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),
             m_last.valid ? cal.describe(m_last.mode, m_last.mini, m_last.upside) : std::string("not in a level"),
             TrajectoryGhost::get().describe(),
             Mod::get()->getSettingValue<bool>("game-physics-ghost") ? "" : " (turned off in settings)",
             m_latencyMatched, m_latencyExpired, m_orbFiresSeen, m_orbFiresDirty, describeFlagCounts(m_orbDirtyFlags),
-            m_orbFiresAmbiguous, m_inputsInTick, m_inputsBetweenTicks, this->describeRhythm(), m_steeredPassed
+            m_orbFiresAmbiguous, m_inputsInTick, m_inputsBetweenTicks, this->describeRhythm(), m_steeredPassed,
+            m_decisions, m_decisions > 0 ? m_decisionMsTotal / m_decisions : 0.0, m_decisionMsMax, m_decisionsCut, kTimeBudgetSteeredMs, kTimeBudgetMs
         );
     }
 

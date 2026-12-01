@@ -119,6 +119,12 @@ namespace sp {
         int m_releaseArrivalStep = -1;
         Mode m_releaseMode = Mode::Cube;
         int m_steeredPassed = 0; // steered inputs left alone because the death came after the next input
+        // How long decisions take (a slow one makes the frame late and bunches clicks).
+        int m_decisions = 0;
+        int m_decisionsCut = 0;
+        double m_decisionMsTotal = 0.0;
+        double m_decisionMsMax = 0.0;
+        bool m_decisionCut = false;
 
         // press-effect latency measurement (cube jumps)
         int m_expectEffectStep = -1;
