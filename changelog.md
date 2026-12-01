@@ -1,3 +1,6 @@
+# v1.7.1
+- Fixed: your speed was only measured on ticks with no orb, pad or portal flag set. Some of those flags stay on through whole ship, UFO and spider sections, so predictions there stayed off ("speed not measured yet") until you reached a cube part. The speed is now taken whenever two ticks in a row agree, skipping only teleports
+
 # v1.7.0
 - Orbs are learned from far more of your uses: the game's "special orb" flag (which also goes up for ordinary orbs) no longer makes a use count as unclean
 - "Holding into an orb" is learned as a time window after the press (it fired 42 times and not 17 in the last log, which the old yes/no rule couldn't express)

@@ -587,7 +587,15 @@ namespace sp {
             double dx = cur.x - prev.x;
             if (std::fabs(dx) > 1e-4) {
                 ++m_moveSteps;
-                if (dt > 0.f && !cur.disturbed) m_xSpeed = dx / dt;
+                // Orbs, pads, gravity portals and slopes don't change how fast you move sideways, and some of
+                // their flags stay on for whole ship / UFO / spider sections, which kept the speed from ever
+                // being measured there. Only a teleport moves x by itself, so take any other tick's speed
+                // once two ticks in a row agree (that also skips the tick a speed portal or mirror kicks in).
+                if (dt > 0.f && !cur.teleported()) {
+                    double v = dx / dt;
+                    if (std::fabs(v - m_lastTickSpeed) <= 0.01 * std::fabs(v)) m_xSpeed = v;
+                    m_lastTickSpeed = v;
+                }
             }
             else if (!cur.platformer) {
                 ++m_idleSteps;

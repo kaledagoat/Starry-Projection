@@ -80,6 +80,7 @@ namespace sp {
         double m_dt = 0.0;
         std::vector<double> m_dts;
         double m_xSpeed = 0.0;
+        double m_lastTickSpeed = 0.0; // sideways speed over the last observed tick
         int m_idleSteps = 0;
         int m_moveSteps = 0;
         bool m_tickPatternWarned = false;

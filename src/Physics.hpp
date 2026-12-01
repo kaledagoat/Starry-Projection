@@ -48,6 +48,8 @@ namespace sp {
         bool usedRing = false;      // the game fired an orb this step
         bool touchedPadOrPortal = false;
         bool valid = false;
+
+        bool teleported() const { return (disturbedWhy & 256) != 0; }
     };
 
     PlayerSnap snapPlayer(PlayerObject* player);
