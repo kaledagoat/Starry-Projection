@@ -69,6 +69,7 @@ namespace sp {
         this->resetOrbState();
         World::get().clear();
         m_queue.clear();
+        m_releaseShift = 0;
         m_heldCount = 0;
         m_heldApplied = 0;
         m_stepRecords = {};
@@ -88,6 +89,7 @@ namespace sp {
 
     void Assist::onReset(PlayLayer* layer) {
         this->resetOrbState();
+        m_releaseShift = 0;
         saveCalibration(false);
         // Presses the game never saw are dropped, along with their releases. Releases for presses the
         // game did see are kept and sent on the next tick so no button is left stuck down.
@@ -154,6 +156,7 @@ namespace sp {
         }
         World::get().clear();
         m_queue.clear();
+        m_releaseShift = 0;
         m_heldCount = 0;
         m_heldApplied = 0;
         m_stepRecords = {};
@@ -415,6 +418,7 @@ namespace sp {
                 logWarn("Input queue overflow, flushing");
                 auto queued = std::move(m_queue);
                 m_queue.clear();
+                m_releaseShift = 0;
                 for (auto const& p : queued) this->deliver(layer, p);
                 return false;
             }
@@ -422,6 +426,13 @@ namespace sp {
             int shift = last.dueStep - last.naturalStep;
             int due = std::max(naturalStep + shift, last.dueStep + 1);
             m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
+            if (down) {
+                m_releaseShift = due - naturalStep;
+                m_shiftedPressDue = due;
+            }
+            else {
+                m_releaseShift = 0;
+            }
             if (down) {
                 m_lastPressLogStep = m_step;
                 m_lastPressVerdict = "queued behind an input that was being delayed";
@@ -436,6 +447,19 @@ namespace sp {
         }
 
         if (!ours) return false;
+
+        if (!down && m_releaseShift > 0) {
+            // Its press was moved later and has gone in already: keep the hold you actually made.
+            if (m_pressArrivalStep >= 0) {
+                this->noteHold(m_pressMode, naturalStep - m_pressArrivalStep);
+                m_pressArrivalStep = -1;
+            }
+            int const due = std::max(naturalStep + m_releaseShift, m_shiftedPressDue + 1);
+            m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
+            m_releaseShift = 0;
+            return true;
+        }
+        if (down) m_releaseShift = 0;
 
         auto snap = snapPlayer(layer->m_player1);
         if (down) {
@@ -506,6 +530,10 @@ namespace sp {
         int const injLatency = std::clamp(median(m_injectLatencies, natLatency), 0, 3);
         int const due = std::max(naturalStep + delay + natLatency - injLatency, naturalStep);
         m_queue.push_back({ down, button, player1, naturalStep, due, layer->m_timestamp });
+        if (down) {
+            m_releaseShift = due - naturalStep;
+            m_shiftedPressDue = due;
+        }
         return true;
     }
 

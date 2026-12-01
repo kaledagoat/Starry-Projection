@@ -1,3 +1,6 @@
+# v1.7.2
+- Fixed: when a press was delayed and you were still holding when it went in, your release went through on time, so the game got a hold shorter by the whole delay. The ghost plans with your normal hold, so short fixes could miss an orb you'd have held into (Quantum's start: every fix of 13t or less died at the same saw, every fix of 15t or more worked). A delayed press now always moves its release by the same amount, so your hold reaches the game unchanged
+
 # v1.7.1
 - Fixed: your speed was only measured on ticks with no orb, pad or portal flag set. Some of those flags stay on through whole ship, UFO and spider sections, so predictions there stayed off ("speed not measured yet") until you reached a cube part. The speed is now taken whenever two ticks in a row agree, skipping only teleports
 

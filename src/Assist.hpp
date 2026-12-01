@@ -97,6 +97,11 @@ namespace sp {
 
         // input bookkeeping
         std::deque<Pending> m_queue;
+        // A press that was moved later moves its release by the same amount, even when the release comes
+        // after the press went in, so the game always gets your real hold length (which is what the ghost
+        // planned with). Without this, holding past the delayed press cut the hold short by the delay.
+        int m_releaseShift = 0;
+        int m_shiftedPressDue = -1;
         bool m_injecting = false;
         int m_heldCount = 0;  // presses the game has seen minus releases
         int m_pressArrivalStep = -1;
