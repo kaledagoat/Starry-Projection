@@ -57,5 +57,6 @@ namespace sp {
         bool m_dead = false;
         std::string m_deathReason;
         int m_ticks = 0;
+        int m_moverStops = 0; // simulations stopped because a moving object came close
     };
 }

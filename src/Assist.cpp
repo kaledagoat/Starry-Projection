@@ -144,6 +144,9 @@ namespace sp {
                 default: what = fmt::format("object {} (type {})", object->m_objectID, static_cast<int>(object->m_objectType)); break;
             }
         }
+        if (World::get().movingNear(static_cast<float>(snap.x), static_cast<float>(snap.y), 30.f)) {
+            what += " (a moving object was right there)";
+        }
         int sinceFix = m_step - m_lastFixStep;
         int sincePress = m_step - m_lastPressLogStep;
         std::string press = sincePress >= 0 && sincePress < 300
@@ -713,7 +716,7 @@ namespace sp {
     void Assist::afterStep(GJBaseGameLayer* layer, float) {
         m_inStep = false;
         if (!this->layerIsLive(layer)) return;
-        World::get().tick();
+        World::get().tick(layer->m_player1 ? layer->m_player1->getPositionX() : 0.f);
     }
 
     // What happened during tick `step`, from the snapshot before it (prev) to the one after it (cur).

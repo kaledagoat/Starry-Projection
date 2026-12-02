@@ -71,6 +71,9 @@ namespace sp {
         };
 
         constexpr float kOrbEdgeMargin = 1.5f;
+        // How close (on top of how far it can travel meanwhile) a moving block or hazard may come before the
+        // copy stops vouching for its path.
+        constexpr float kMovingMargin = 15.f;
     }
 
     TrajectoryGhost& TrajectoryGhost::get() {
@@ -132,9 +135,9 @@ namespace sp {
     std::string TrajectoryGhost::describe() const {
         if (!m_ghost) return "game-physics ghost: not created (not in a level, or creation failed)";
         return fmt::format(
-            "game-physics ghost: {}, update dt {:.5f}{}, collision dt {:.5f}{}, {} ticks simulated",
+            "game-physics ghost: {}, update dt {:.5f}{}, collision dt {:.5f}{}, {} ticks simulated, {} stopped near a moving object",
             m_haveUpdateDt && m_haveCollisionDt ? "ready" : "waiting for the first tick",
-            m_updateDt, m_haveUpdateDt ? "" : " (not seen)", m_collisionDt, m_haveCollisionDt ? "" : " (not seen)", m_ticks
+            m_updateDt, m_haveUpdateDt ? "" : " (not seen)", m_collisionDt, m_haveCollisionDt ? "" : " (not seen)", m_ticks, m_moverStops
         );
     }
 
@@ -336,6 +339,24 @@ namespace sp {
             }
 
             g->update(m_updateDt);
+
+            // The copy only sees objects where they are right now. Anything a move trigger is pushing will be
+            // somewhere else by the time the copy gets there, so a path that comes near one (allowing for how
+            // far it can travel meanwhile) proves nothing either way: not a safe delay, not a sure death.
+            {
+                Rect body = rectNow();
+                for (auto const& obj : objects) {
+                    if (!obj.moving || (obj.kind != ObjKind::Hazard && obj.kind != ObjKind::Solid)) continue;
+                    float const reachOfIt = kMovingMargin + obj.speed * static_cast<float>(s);
+                    if (obj.rect.maxX < body.minX - reachOfIt || obj.rect.minX > body.maxX + reachOfIt) continue;
+                    float gap = obj.radius > 0.f ? body.circleGap(obj.centerX, obj.centerY, obj.radius) : body.gap(obj.rect);
+                    if (gap < reachOfIt) {
+                        ++m_moverStops;
+                        return unsure(s, "a moving block or hazard is close");
+                    }
+                }
+            }
+
             g->resetCollisionLog(false);
             layer->checkCollisions(g, m_collisionDt, false);
             ++m_ticks;

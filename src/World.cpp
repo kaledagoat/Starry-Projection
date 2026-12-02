@@ -119,6 +119,7 @@ namespace sp {
         m_maxStaticWidth = 0.f;
         m_maxDynamicWidth = 0.f;
         m_ticksSinceRefresh = 0;
+        m_tick = 0;
         m_ready = false;
     }
 
@@ -143,12 +144,61 @@ namespace sp {
         });
     }
 
-    void World::tick() {
+    namespace {
+        // Objects in groups are watched from a little behind the player to far enough ahead that their motion
+        // is known well before the ghost could reach them.
+        constexpr float kWatchBehind = 150.f;
+        constexpr float kWatchAhead = 600.f;
+        // Less than this per tick is jitter, not movement.
+        constexpr float kMoveEpsilon = 0.05f;
+    }
+
+    void World::tick(float playerX) {
         if (!m_ready || m_dynamic.empty()) return;
+        ++m_tick;
         int interval = m_dynamic.size() > 20000 ? 240 : 60;
         if (++m_ticksSinceRefresh >= interval) {
             this->refreshDynamic();
         }
+
+        auto it = std::lower_bound(
+            m_dynamicSorted.begin(), m_dynamicSorted.end(), playerX - kWatchBehind - m_maxDynamicWidth - kDriftMargin,
+            [](Slot const& s, float x) { return s.minX < x; }
+        );
+        for (; it != m_dynamicSorted.end() && it->minX <= playerX + kWatchAhead + kDriftMargin; ++it) {
+            auto& e = m_dynamic[it->index];
+            auto const& rect = e.object->getObjectRect();
+            float const x = rect.getMinX();
+            float const y = rect.getMinY();
+            int const since = m_tick - e.seenTick;
+            if (e.seenTick >= 0 && since > 0 && since <= 8) {
+                float const step = std::max(std::fabs(x - e.lastX), std::fabs(y - e.lastY)) / static_cast<float>(since);
+                if (step > kMoveEpsilon) {
+                    e.movedTick = m_tick;
+                    e.speed = step;
+                }
+            }
+            e.lastX = x;
+            e.lastY = y;
+            e.seenTick = m_tick;
+        }
+    }
+
+    bool World::movingNear(float x, float y, float range) const {
+        if (!m_ready) return false;
+        auto it = std::lower_bound(
+            m_dynamicSorted.begin(), m_dynamicSorted.end(), x - range - m_maxDynamicWidth - kDriftMargin,
+            [](Slot const& s, float v) { return s.minX < v; }
+        );
+        for (; it != m_dynamicSorted.end() && it->minX <= x + range + kDriftMargin; ++it) {
+            auto const& e = m_dynamic[it->index];
+            if (!this->isMoving(e) || e.object->m_isGroupDisabled) continue;
+            auto const& rect = e.object->getObjectRect();
+            float dx = std::max({ rect.getMinX() - x, 0.f, x - rect.getMaxX() });
+            float dy = std::max({ rect.getMinY() - y, 0.f, y - rect.getMaxY() });
+            if (std::max(dx, dy) <= range) return true;
+        }
+        return false;
     }
 
     void World::build(PlayLayer* layer) {
@@ -216,7 +266,10 @@ namespace sp {
             if (obj->m_isGroupDisabled) continue;
             auto const& rect = obj->getObjectRect();
             if (rect.getMaxX() < x0 || rect.getMinX() > x1) continue;
-            out.push_back(makeLive(obj, entry.kind));
+            auto live = makeLive(obj, entry.kind);
+            live.moving = this->isMoving(entry);
+            live.speed = entry.speed;
+            out.push_back(live);
         }
     }
 }

@@ -1,3 +1,7 @@
+# v1.9.0
+- Moving blocks and hazards: the ghost only ever saw objects where they were at the moment of the decision. In levels full of move triggers it could call a delayed path "clear" that a sliding saw or block then hit, on the same tick the original input would have died (seen over and over in the last log). Objects near you are now watched every tick to see which are really moving, and a path that comes near one, allowing for how far it can travel meanwhile, counts as unsure: no fix relies on slipping past it, and an input whose outcome depends on it goes through as you made it
+- Death lines say when a moving object was right where you died, and Copy Log counts how often the ghost stopped near one
+
 # v1.8.1
 - Straight fly and wave spam stay even: in ship, wave and swing a delay can't be longer than your own usual gap (before a press) or hold (before a release) in that mode, so a fast spam only ever gets a delay of a few ticks instead of up to 20, which left one long gap and then a short one. Slow flying keeps the full stage limit
 - No more lag spikes from the ghost: each decision gets at most 3 ms in ship/wave/swing (8 ms for jumps). Past that the search stops and your input goes through as you made it. Searching up to 40 delays just for the log hint could hitch a frame and bunch clicks, most of all at high tick rates
