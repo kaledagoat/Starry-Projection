@@ -1,3 +1,7 @@
+# v1.9.1
+- UFO and ball: a press is only moved for a death that comes before your next tap. The ghost assumes no further taps, so it was moving UFO presses for deaths 100 to 140 ticks away, long after you'd have tapped again. Once a few of your taps in that mode are seen, deaths further out than your quickest tap-to-tap time are left to you, and delays there are capped at your usual tap-to-tap time
+- Copy Log keeps the ghost's counters (ticks simulated, stops near moving objects) after you leave a level, and lists your UFO and ball rhythm too
+
 # v1.9.0
 - Moving blocks and hazards: the ghost only ever saw objects where they were at the moment of the decision. In levels full of move triggers it could call a delayed path "clear" that a sliding saw or block then hit, on the same tick the original input would have died (seen over and over in the last log). Objects near you are now watched every tick to see which are really moving, and a path that comes near one, allowing for how far it can travel meanwhile, counts as unsure: no fix relies on slipping past it, and an input whose outcome depends on it goes through as you made it
 - Death lines say when a moving object was right where you died, and Copy Log counts how often the ghost stopped near one

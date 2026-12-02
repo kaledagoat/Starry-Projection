@@ -231,7 +231,7 @@ namespace sp {
 
     std::string Assist::describeRhythm() const {
         std::string out;
-        for (Mode mode : { Mode::Ship, Mode::Wave, Mode::Swing }) {
+        for (Mode mode : { Mode::Ship, Mode::Wave, Mode::Swing, Mode::Ufo, Mode::Ball }) {
             auto const& holds = m_holds[static_cast<int>(mode)];
             auto const& gaps = m_gaps[static_cast<int>(mode)];
             if (holds.empty() && gaps.empty()) continue;
@@ -337,14 +337,14 @@ namespace sp {
         int const horizon = isSteered(snap.mode) ? stage.flyingHorizon : stage.horizon;
         int const latency = Calibration::get().pressLatency();
         int const hold = this->holdEstimate(snap.mode);
-        if (isSteered(snap.mode)) {
+        if (isSteered(snap.mode) || (down && this->isTapMode(snap.mode))) {
             // A delay longer than your own rhythm here isn't a slightly late click any more: it rewrites the
             // pattern (a 15-tick delay inside a 3-tick wave spam leaves one long gap and then a short one).
             // Keep it within your usual gap before a press / your usual hold before a release.
             auto const& holds = m_holds[static_cast<int>(snap.mode)];
             auto const& gaps = m_gaps[static_cast<int>(snap.mode)];
             int rhythm = 0;
-            if (snap.mode == Mode::Swing) {
+            if (snap.mode == Mode::Swing || this->isTapMode(snap.mode)) {
                 if (holds.size() >= 3 && gaps.size() >= 3) rhythm = median(holds, 0) + median(gaps, 0);
             }
             else if (down ? gaps.size() >= 3 : holds.size() >= 3) {
@@ -420,17 +420,21 @@ namespace sp {
         // again (for a release), and after that it just holds still. A death further away than your quickest
         // next input is one you'd have steered around yourself, so the input is left alone. Only a death that
         // comes before you could possibly act again is certain enough to move your input for.
-        if (isSteered(snap.mode)) {
+        // UFO and ball are tapped again and again too: the ghost assumes no further tap, so a death further
+        // away than your quickest tap-to-tap time is one your next tap decides, not this one.
+        bool const tapMode = down && this->isTapMode(snap.mode) && this->knowsRhythm(snap.mode);
+        if (isSteered(snap.mode) || tapMode) {
             Mode const m = snap.mode;
+            bool const pressToPress = m == Mode::Swing || tapMode; // these only react to presses
             int const next = !down ? this->quickestGap(m)
-                : m == Mode::Swing ? this->quickestHold(m) + this->quickestGap(m) // swing only reacts to presses
+                : pressToPress ? this->quickestHold(m) + this->quickestGap(m)
                 : this->quickestHold(m);
             int const window = 1 + latency + next + kSteerSlack;
             if (now.deathStep > window) {
                 ++m_steeredPassed;
                 choice.note = fmt::format(
                     "\"{}\" in {}t comes after your next input (your quickest {} here is {}t)", now.reason, now.deathStep,
-                    !down ? "gap before pressing again" : m == Mode::Swing ? "press-to-press" : "hold", next
+                    !down ? "gap before pressing again" : pressToPress ? "press-to-press" : "hold", next
                 );
                 return choice;
             }
@@ -928,7 +932,7 @@ namespace sp {
             "  press latency {} / injected {} ({} samples), current mode {}\n  {}{}\n"
             "  jump-effect checks: {} matched, {} expired; orb firings seen {} (unclean {} [{}], ambiguous {})\n"
             "  clicks handed over mid-tick {}, between ticks {}\n"
-            "  steered rhythm: {}; inputs left alone because the death came after your next one: {}\n"
+            "  rhythm: {}; inputs left alone because the death came after your next one: {}\n"
             "  decision time: {} decisions, average {:.2f} ms, slowest {:.1f} ms, {} cut short ({:.0f} ms limit flying, {:.0f} ms jumping)\n",
             m_observedSteps, m_moveSteps, m_idleSteps, m_dt, m_xSpeed, cal.pressLatency(),
             median(m_injectLatencies, 0), m_injectLatencies.size(),

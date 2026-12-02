@@ -73,6 +73,11 @@ namespace sp {
         void noteRelease(int naturalStep);
         void notePress(int naturalStep);
         std::string describeRhythm() const;
+        // UFO and ball: every press is its own action and you press again often.
+        static bool isTapMode(Mode mode) { return mode == Mode::Ufo || mode == Mode::Ball; }
+        bool knowsRhythm(Mode mode) const {
+            return m_holds[static_cast<int>(mode)].size() >= 3 && m_gaps[static_cast<int>(mode)].size() >= 3;
+        }
         void resetSection(PlayerSnap const& snap);
         void learnBounds(PlayerSnap const& snap);
         void observeOrbs(PlayerSnap const& prev, PlayerSnap const& cur, int step, bool holding);

@@ -133,7 +133,12 @@ namespace sp {
     }
 
     std::string TrajectoryGhost::describe() const {
-        if (!m_ghost) return "game-physics ghost: not created (not in a level, or creation failed)";
+        if (!m_ghost) {
+            return fmt::format(
+                "game-physics ghost: not in a level right now; this session {} ticks simulated, {} stopped near a moving object",
+                m_ticks, m_moverStops
+            );
+        }
         return fmt::format(
             "game-physics ghost: {}, update dt {:.5f}{}, collision dt {:.5f}{}, {} ticks simulated, {} stopped near a moving object",
             m_haveUpdateDt && m_haveCollisionDt ? "ready" : "waiting for the first tick",
